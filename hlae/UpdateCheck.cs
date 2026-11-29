@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
@@ -51,11 +51,11 @@ namespace AfxGui
 
             m_Guids = new Guid[]{
                 // current GUID:
-                new Guid("42062e08-7c9b-49b8-a7f7-d90affd21361"),
+                new Guid("b00c72de-3167-4f78-b697-96be8861fe25"),
                 // current roll-back GUID:
-                new Guid("c0abf49c-110e-45ef-8a14-805d0baadc9f"),
+                new Guid("71f9c901-acde-48ca-ae03-f65ac3dfadcf"),
                 // old GUID(s) to accept:
-                new Guid("641adba0-c220-4d8c-a78a-74677665e4bc")
+                new Guid("27f9eb28-2443-493d-b934-d9e321bf9143")
             };
 
 	        m_Targets = new LinkedList<UpdateCheckNotificationTarget>();

@@ -4,6 +4,7 @@
 #include "CampathDrawer.h"
 #include "ClientEntitySystem.h"
 #include "MirvPovKillReward.h"
+#include "ClientRenderScopeOverlay.h"
 #include "GameEvents.h"
 #include "hlaeFolder.h"
 #include "RenderServiceHooks.h"
@@ -23,6 +24,7 @@
 #include "MirvFix.h"
 #include "MirvTime.h"
 #include "MirvPovCore.h"
+#include "MirvWeather.h"
 
 #include "../deps/release/prop/AfxHookSource/SourceSdkShared.h"
 #include "../deps/release/prop/AfxHookSource/SourceInterfaces.h"
@@ -37,6 +39,7 @@
 #include "../shared/AfxConsole.h"
 #include "../shared/AfxDetours.h"
 #include "../shared/ConsolePrinter.h"
+#include "../shared/FileTools.h"
 #include "../shared/StringTools.h"
 #include "../shared/binutils.h"
 #include "../shared/CommandSystem.h"
@@ -1250,7 +1253,7 @@ int new_CCS2_Client_Connect(void* This, SOURCESDK::CreateInterfaceFn appSystemFa
 		}
 		else ErrorBox(MkErrStr(__FILE__, __LINE__));
 
-		if (g_pSceneSystem = (SOURCESDK::CS2::IGameUIService*)appSystemFactory("SceneSystem_002", NULL)) {
+		if (g_pSceneSystem = appSystemFactory("SceneSystem_002", NULL)) {
 			Hook_SceneSystem_WaitForRenderingToComplete(g_pSceneSystem);
 		}
 		else ErrorBox(MkErrStr(__FILE__, __LINE__));
@@ -1392,6 +1395,7 @@ CON_COMMAND(__mirv_print_search_paths, "")
 typedef void(* CCS2_Client_Shutdown_t)(void* This);
 CCS2_Client_Shutdown_t old_CCS2_Client_Shutdown;
 void new_CCS2_Client_Shutdown(void* This) {
+	MirvWeather_Reset();
 	AfxHookSource2Rs_Engine_Shutdown();
 
 	old_CCS2_Client_Shutdown(This);
@@ -1454,15 +1458,22 @@ CON_COMMAND(mirv_skip, "for skipping through demos (uses demo_gototick)")
     MirvSkip_ConsoleCommand(args, &g_MirvCampath_Time, &g_MirvSkip_GotoDemoTick);
 }
 
+void OpenConsoleIfNotVisible() {
+	if (g_pGameUIService && !g_pGameUIService->Con_IsVisible() && g_pEngineToClient) g_pEngineToClient->ExecuteClientCmd(0, "toggleconsole", true);
+}
+
 extern void resetDefaultCloudColors();
 extern void resetCachedMaterials();
+extern void ScenePicker_Stop();
 
 typedef void * (* CS2_Client_LevelInitPreEntity_t)(void* This, void * pUnk1, void * pUnk2);
 CS2_Client_LevelInitPreEntity_t old_CS2_Client_LevelInitPreEntity;
 void * new_CS2_Client_LevelInitPreEntity(void* This, void * pUnk1, void * pUnk2) {
+	MirvWeather_Reset();
 	resetDefaultCloudColors();
 	resetCachedMaterials();
 	MirvPov_OnLevelInitPreEntity();
+	ScenePicker_Stop(); // Entity handles are meaningless on a new level.
 	void * result = old_CS2_Client_LevelInitPreEntity(This, pUnk1, pUnk2);
 	g_CommandSystem.OnLevelInitPreEntity();
 	return result;
@@ -1550,6 +1561,7 @@ void  new_CS2_Client_FrameStageNotify(void* This, SOURCESDK::CS2::ClientFrameSta
 
 	old_CS2_Client_FrameStageNotify(This, curStage);
 	MirvPov_OnFrameStageAfter(curStage);
+	if(SOURCESDK::CS2::FRAME_RENDER_PASS == curStage) MirvWeather_Frame();
 
 	AfxHookSource2Rs_Engine_OnClientFrameStageNotify(curStage, false);
 
@@ -1720,11 +1732,11 @@ HANDLE WINAPI new_CreateFileW(
 	if (AfxStreams_IsRcording() || bWasRecording) {
 		std::wstring strFileName(lpFileName);
 		for (auto& c : strFileName) c = std::tolower(c);
-		if (StringEndsWithW(strFileName.c_str(), L"" ADVANCEDFX_STARTMOVIE_WAV_KEY ".wav")) {
-			// Detours our wav to our folder.			
+		std::wstring newPath;
+		if (StringEndsWithW(strFileName.c_str(), L"" ADVANCEDFX_STARTMOVIE_WAV_KEY ".wav") && AfxStreams_GetStartMovieWavPath(newPath)) {
+			// Detours our wav to our path.
 			bWasRecording = AfxStreams_IsRcording();
-			std::wstring newPath(AfxStreams_GetTakeDir());
-			newPath.append(L"\\audio.wav");
+			if (OPEN_EXISTING != dwCreationDisposition && TRUNCATE_EXISTING != dwCreationDisposition) CreateParentPath(newPath.c_str());
 			return g_Import_tier0_KERNEL32_CreateFileW.TrueFunc(newPath.c_str(), dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
 		}
 	}
@@ -1760,10 +1772,9 @@ new_GetFileAttributesExW(
 	if (AfxStreams_IsRcording()) {
 		std::wstring strFileName(lpFileName);
 		for (auto& c : strFileName) c = std::tolower(c);
-		if (StringEndsWithW(strFileName.c_str(), L"" ADVANCEDFX_STARTMOVIE_WAV_KEY ".wav")) {
-			// Detours our wav to our folder.			
-			std::wstring newPath(AfxStreams_GetTakeDir());
-			newPath.append(L"\\audio.wav");
+		std::wstring newPath;
+		if (StringEndsWithW(strFileName.c_str(), L"" ADVANCEDFX_STARTMOVIE_WAV_KEY ".wav") && AfxStreams_GetStartMovieWavPath(newPath)) {
+			// Detours our wav to our path.
 			return g_Import_tier0_KERNEL32_GetFileAttributesExW.TrueFunc(newPath.c_str(),fInfoLevelId,lpFileInformation);
 		}
 	}
@@ -2190,6 +2201,7 @@ void LibraryHooksW(HMODULE hModule, LPCWSTR lpLibFileName)
 		//if(!g_Import_client.Apply(hModule)) ErrorBox("client.dll steam_api64 hooks failed.");
 
 		HookMirvColors(hModule);
+		MirvWeather_Initialize(hModule);
 
 		HookMirvCommands(hModule);
 
@@ -2204,6 +2216,8 @@ void LibraryHooksW(HMODULE hModule, LPCWSTR lpLibFileName)
 		Hook_ClientEntitySystem3(hModule);
 
 		GetClientDllSceneObjectVtable(hModule);
+
+		Hook_Client_RenderScopeOverlay();
 	} 
 	else if(bFirstPanorama && StringEndsWithW(lpLibFileName, L"panorama.dll"))
 	{
