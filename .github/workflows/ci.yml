@@ -37,11 +37,11 @@ jobs:
           if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref }}" -eq "refs/heads/main") {
             $diagnostics = "ON"
           }
-          cmake --preset x64-release "-DAFX_MIRV_POV_DIAGNOSTICS=$diagnostics"
+          cmake --preset x64-release -B "$env:RUNNER_TEMP\afx-build" "-DAFX_MIRV_POV_DIAGNOSTICS=$diagnostics"
 
       - name: CMake - Build Source2
         working-directory: "${{github.workspace}}"
-        run: cmake --build --preset x64-release --target AfxHookSource2
+        run: cmake --build "$env:RUNNER_TEMP\afx-build" --config Release --target AfxHookSource2
 
       - name: Compile storm grading shader entries
         shell: pwsh
@@ -61,8 +61,8 @@ jobs:
       - name: CMake - Install Source2
         working-directory: "${{github.workspace}}"
         run: |
-          cmake --install build/x64-release --config Release --prefix build/staging-release --component x64-runtime
-          cmake --install build/x64-release --config Release --prefix build/staging-release --component x64-source2
+          cmake --install "$env:RUNNER_TEMP\afx-build" --config Release --prefix build/staging-release --component x64-runtime
+          cmake --install "$env:RUNNER_TEMP\afx-build" --config Release --prefix build/staging-release --component x64-source2
 
       - name: Prepare licensed binary and corresponding source
         shell: pwsh
