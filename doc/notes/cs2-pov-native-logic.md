@@ -761,3 +761,10 @@ POV 行为：继续尊重原生音乐总音量，不自动将其改成1，也不
 专项静态断言通过：完整hash/schema、20组归一化一致函数、8-byte leaf、creator注册身份、语音字段、闪光共同target；82条POV源码签名在当前安装模块扫描均有匹配（该总扫描不等同每个模块所有语义均完成验证）。拾取active caller唯一匹配且rel32指向新builder。item refresh原生指令语义保持、CanAcquire只有jump-table布局迁移；model新增slot41原生逻辑保留，仍需观察实际preview。Release x64构建成功，`git diff --check`通过。首轮构建因进程环境同时含PATH/Path而失败；仅在构建子进程环境去重后成功，没有更改系统环境。
 
 确认CS2未运行、HLAE启动器未加载目标DLL后，备份并安装到 `D:\Edu\Python\CS_AutoHighlight\tools\hlae\x64\AfxHookSource2.dll`；备份后缀 `.backup-20261003-152249-client-update`，旧hash `3F76FEC1DAFBDE97020659E343D69B618D4B68D8A687AEB9B476D59F15AF93D4`，新构建/安装hash均为 `E8B722FADCC3373DDC4150C959F08125B967F2A10FE0DE16BD7A8B59C040DF3C`。未启动、关闭或重启CS2/HLAE，未提交/推送。尚未完成游戏内闪光/玩家语音、BuyMenu开关矩阵、preview或拾取提示回放验证；安装hash一致不能替代实际加载模块和游戏行为证据。
+
+## 2026-11-29: HLAE 2.193.2 integration for CS2 1.42.0.1
+
+- Local client.dll SHA-256 `afe9cf1ffd9770831bedb0e6fc51e3f217b77358b8b537539ba1a1cd38502493`, preferred base `0x180000000`. The official HudDeathNotice handler signature resolves once at RVA `0xe882a0`; its previous signature has no match. AfxHookSource2/DeathMsg.cpp uses the official signature for the dedicated killfeed detour. The POV DeathPanel listener is installed independently. The official lifetime code reads fields at `0x78` and `0x7c`.
+- Flash view calls at RVAs `0x11cd70b` and `0x11e37f7` select the same native predicate at `0xcdedc0`. MirvPovHud retargets its per-view marker while retaining the predicate identity check and POV feature gate. The native fade render path stays in control of the effect.
+- Buy-menu and MVP native compatibility is sourced from [WangChuDi 078ab89](https://github.com/WangChuDi/advancedfx/commit/078ab89d96a106fbd8ace449b1b77b4aa06009b1) and [5f9947c](https://github.com/WangChuDi/advancedfx/commit/5f9947c6a). Retains the source fork's exact-image and schema checks. The new recording pipeline uses the same engine-owned scene records for weather, with no local record copy or runtime array traversal in the wet-material hook.
+- Static checks prove the listed matches and call targets on this image. Game/demo playback and the visual results of weather and recording remain unverified.

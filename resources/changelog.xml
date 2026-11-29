@@ -6,6 +6,38 @@
 
 <release>
 <name>HLAE</name>
+<version>2.193.2</version>
+<time>2026-11-24T03:00Z</time>
+<changes>
+<change type="updated">Included AfxHookSource2 0.42.2 (2026-11-24T03:00Z)</change>
+</changes>
+</release>
+
+
+<release>
+<name>HLAE</name>
+<version>2.193.1</version>
+<time>2026-11-20T08:20Z</time>
+<changes>
+<change type="updated">Included AfxHookSource2 0.42.1 (2026-11-20T08:20Z)</change>
+</changes>
+</release>
+
+
+<release>
+<name>HLAE</name>
+<version>2.193.0</version>
+<time>2026-11-06T23:30Z</time>
+<changes>
+<change type="updated">Included AfxHookGoldSrc 2.26.0 (2026-11-06T23:30Z)</change>
+<change type="updated">Included AfxHookSource 1.136.0 (2026-11-06T23:30Z)</change>
+<change type="updated">Included AfxHookSource2 0.42.0 (2026-11-06T23:30Z)</change>
+</changes>
+</release>
+
+
+<release>
+<name>HLAE</name>
 <version>2.192.10</version>
 <time>2026-10-24T14:12Z</time>
 <changes>

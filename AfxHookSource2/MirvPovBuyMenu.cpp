@@ -16,12 +16,14 @@
 extern SOURCESDK::CS2::ISource2EngineToClient * g_pEngineToClient;
 
 namespace {
-// This adapter is intentionally tied to the IDA-analyzed build. Never apply
+// This adapter is intentionally tied to the analyzed build. Never apply
 // these RVAs/ABI layouts to an unknown client DLL.
 constexpr unsigned char kClientHash[] = {
-    0xd7,0xdb,0x25,0xd4,0x8f,0x1d,0x10,0xc5,0xe0,0xb0,0x29,0x6e,0x20,0xed,0x80,0x34,
-    0x26,0xeb,0x95,0x09,0xda,0x41,0x76,0x0d,0xae,0xda,0x39,0xdd,0x35,0xba,0x89,0xb9
+    0xaf,0xe9,0xcf,0x1f,0xfd,0x97,0x70,0x83,0x1b,0xed,0xb0,0xe6,0xfc,0x51,0xe3,0xf2,
+    0x17,0xb7,0x73,0x58,0xb8,0xb5,0x37,0x53,0x9b,0xa1,0xa1,0xcd,0x38,0x50,0x24,0x93
 };
+constexpr uintptr_t kOpenEventCreatorRva = 0xDB3410;
+constexpr uintptr_t kOpenEventCreatorReferenceRva = 0xFFFB4;
 template<class T> T & Field(void * p, size_t offset) {
     return *reinterpret_cast<T *>(static_cast<unsigned char *>(p) + offset);
 }
@@ -35,6 +37,13 @@ using EventFn = void ** (__fastcall *)(void **, void *);
 using ModelFn = int (__fastcall *)(void *, void *);
 using SelectFn = char (__fastcall *)(void *, unsigned int);
 using SetModelFn = intptr_t (__fastcall *)(void *, const char *);
+using KeyInputFn = intptr_t (__fastcall *)(void *, void *);
+using InputFocusFn = intptr_t (__fastcall *)(void *, void *, bool, bool);
+using UpdatePreviewFn = void (__fastcall *)(void *, int);
+using CopyItemFn = void * (__fastcall *)(void *, void *);
+using ItemPredicateFn = bool (__fastcall *)(void *);
+using EqualItemsFn = bool (__fastcall *)(void *, void *);
+using ClearItemFn = void (__fastcall *)(void *);
 uintptr_t g_Base = 0;
 bool g_Hooked = false, g_Active = false, g_Wanted = false, g_Pending = false;
 bool g_CancelledPending = false;
@@ -55,6 +64,22 @@ SellFn g_Sell;
 ModelFn g_Model;
 SelectFn g_Select;
 SetModelFn g_SetModel;
+KeyInputFn g_KeyInput;
+InputFocusFn g_InputFocus;
+UpdatePreviewFn g_UpdatePreview;
+CopyItemFn g_CopyItem;
+ItemPredicateFn g_IsGloves;
+EqualItemsFn g_EqualItems;
+ClearItemFn g_ClearItem;
+bool g_GlovesSupported = false;
+struct GloveState {
+    uint32_t preview = 0xFFFFFFFF, source = 0xFFFFFFFF;
+    uint8_t revision = 0;
+    bool copied = false;
+} g_GloveState;
+unsigned int g_GloveCopies = 0, g_GloveClears = 0;
+bool g_InputSupported = false;
+void * g_OpeningRoot = nullptr;
 thread_local void * g_ModelPreview = nullptr;
 unsigned int g_OpenCount = 0, g_CloseCount = 0, g_LoadoutHits = 0, g_LoadoutMisses = 0;
 uint16_t g_HudWashClass = 0xFFFF;
@@ -90,7 +115,7 @@ void * FindPanelByClass(void * panel, const char * className, int depth = 0) {
 // Native Panorama weak handles keep restoration safe across layout teardown.
 void * ResolveUi(uint64_t handle) {
     if(!g_Base || handle == 0xFFFFFFFF00000000ULL) return nullptr;
-    auto engine = *reinterpret_cast<void **>(g_Base + 0x272EE40);
+    auto engine = *reinterpret_cast<void **>(g_Base + 0x272DC60);
     return engine ? reinterpret_cast<void * (__fastcall *)(void *, uint64_t *)>(
         Field<void **>(engine, 0)[34])(engine, &handle) : nullptr;
 }
@@ -147,8 +172,8 @@ void ApplyBuyStyles(void * menu) {
     // Spectator HUD color selectors have greater specificity than the native
     // buywheel-cant-buy selector. Exclude only disabled item content from that
     // tint; let buymenu.css provide its original icon/name/price colors.
-    const auto cantBuy = *reinterpret_cast<uint16_t *>(g_Base + 0x25C3708);
-    const auto cantAfford = *reinterpret_cast<uint16_t *>(g_Base + 0x25C3704);
+    const auto cantBuy = *reinterpret_cast<uint16_t *>(g_Base + 0x25C19D0);
+    const auto cantAfford = *reinterpret_cast<uint16_t *>(g_Base + 0x25C19CC);
     for(int group = 0; group < 5; ++group) {
         int count = Field<int>(menu, 128 + 56 * group);
         auto records = Field<unsigned char *>(menu, 136 + 56 * group);
@@ -198,7 +223,7 @@ struct Scope {
 };
 bool InClient(void * address) {
     const auto rva = reinterpret_cast<uintptr_t>(address) - g_Base;
-    return rva < 0x2998000;
+    return rva < 0x2996000;
 }
 bool Visible(void * menu) {
     if(!menu) return false;
@@ -208,7 +233,7 @@ bool Visible(void * menu) {
 }
 void * ResolveMenu() {
     if(!g_Base || g_MenuHandle == 0xFFFFFFFF00000000ULL) return nullptr;
-    void * engine = *reinterpret_cast<void **>(g_Base + 0x272EE40);
+    void * engine = *reinterpret_cast<void **>(g_Base + 0x272DC60);
     if(!engine) return nullptr;
     auto panel = reinterpret_cast<void * (__fastcall *)(void *, uint64_t *)>(
         Field<void **>(engine, 0)[34])(engine, &g_MenuHandle);
@@ -216,7 +241,7 @@ void * ResolveMenu() {
     return reinterpret_cast<void * (__fastcall *)(void *)>(Field<void **>(panel, 0)[8])(panel);
 }
 void CacheMenu(void * menu) {
-    void * engine = *reinterpret_cast<void **>(g_Base + 0x272EE40);
+    void * engine = *reinterpret_cast<void **>(g_Base + 0x272DC60);
     auto panel = reinterpret_cast<void * (__fastcall *)(void *)>(Field<void **>(menu, 0)[0])(menu);
     uint64_t handle = 0xFFFFFFFF00000000ULL;
     g_MenuHandle = *reinterpret_cast<uint64_t * (__fastcall *)(void *, uint64_t *, void *)>(
@@ -255,14 +280,123 @@ bool DiagnosticPanoramaSupported() {
     auto module = GetModuleHandleW(L"panorama.dll");
     if(module && module != checked) {
         constexpr unsigned char expected[] = {
-            0xfc,0x3c,0xd5,0x63,0x99,0x51,0x30,0xdd,0x88,0xa0,0xc9,0x2b,0x15,0xde,0xca,0x26,
-            0xbd,0x0f,0xb5,0x50,0x4b,0x96,0x48,0x3a,0xb9,0x8b,0xb2,0x43,0xca,0x7f,0x09,0x1d
+            0x5b,0x88,0xe7,0x87,0x3c,0x1d,0x86,0x0b,0x6b,0xfe,0x06,0xe9,0x49,0x55,0x71,0x42,
+            0xac,0x40,0xb0,0xa3,0xc4,0xff,0xdf,0x99,0x0d,0x59,0x1d,0x7d,0xaa,0x50,0xbe,0xf6
         };
         supported = MatchesBuild(module, expected);
         checked = module;
     }
     return module && supported;
 }
+
+// Input ABI is checked independently of the client build. Only the replayed
+// menu owns these changes; console/demo UI focus must always pass through.
+struct BuyInputState {
+    uint64_t root = 0xFFFFFFFF00000000ULL;
+    bool hitTest = false, hitTestChildren = false;
+    bool acceptsFocus = false, focusContext = false;
+} g_InputState;
+
+bool InputPassthrough() {
+    return g_InputSupported && g_Active && g_Wanted
+        && MIRV_POV_FEATURE_ACTIVE("buymenu_input_passthrough");
+}
+bool InputPanelSupported(void * ui) {
+    if(!ui || !g_InputSupported) return false;
+    const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"panorama.dll"));
+    auto table = Field<uintptr_t *>(ui, 0);
+    return table[31] == base + 0x112CC0 && table[32] == base + 0x112C90
+        && table[165] == base + 0x112700 && table[166] == base + 0x1045A0
+        && table[178] == base + 0x112670 && table[179] == base + 0x111920
+        && table[203] == base + 0x112810 && table[204] == base + 0x1126D0
+        && table[206] == base + 0x112790 && table[207] == base + 0x1126C0;
+}
+bool InputFlag(void * ui, size_t slot) {
+    return reinterpret_cast<bool (__fastcall *)(void *)>(Field<void **>(ui, 0)[slot])(ui);
+}
+void SetInputFlag(void * ui, size_t slot, bool value) {
+    reinterpret_cast<void (__fastcall *)(void *, bool)>(Field<void **>(ui, 0)[slot])(ui, value);
+}
+void * InputRoot() {
+    if(g_OpeningRoot) return g_OpeningRoot;
+    return ResolveUi(g_MenuHandle);
+}
+bool WithinInputRoot(void * ui, void * root) {
+    if(!root) return false;
+    for(int depth = 0; ui && depth < 128; ++depth) {
+        if(ui == root) return true;
+        if(!InputPanelSupported(ui)) return false;
+        ui = reinterpret_cast<void * (__fastcall *)(void *)>(Field<void **>(ui, 0)[31])(ui);
+    }
+    return false;
+}
+void * MenuInput(void * root) {
+    if(!InputPanelSupported(root)) return nullptr;
+    auto window = reinterpret_cast<void * (__fastcall *)(void *)>(Field<void **>(root, 0)[32])(root);
+    if(!window) return nullptr;
+    auto input = reinterpret_cast<void * (__fastcall *)(void *)>(Field<void **>(window, 0)[4])(window);
+    if(!input) return nullptr;
+    const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"panorama.dll"));
+    auto table = Field<uintptr_t *>(input, 0);
+    return table[19] == base + 0x13A610 && table[22] == base + 0x139CF0 ? input : nullptr;
+}
+void ReleaseMenuFocus(void * root) {
+    if(auto input = MenuInput(root)) {
+        // +32 is the actual focused panel's weak handle, +24 its context.
+        // Clear only focus still owned by this menu, never another overlay.
+        auto focused = ResolveUi(Field<uint64_t>(input, 32));
+        auto context = ResolveUi(Field<uint64_t>(input, 24));
+        if(WithinInputRoot(focused, root) || WithinInputRoot(context, root))
+            g_InputFocus(input, nullptr, false, false);
+    }
+}
+void RestoreInputState() {
+    if(auto root = ResolveUi(g_InputState.root)) {
+        if(InputPanelSupported(root)) {
+            SetInputFlag(root, 203, g_InputState.hitTest);
+            SetInputFlag(root, 206, g_InputState.hitTestChildren);
+            SetInputFlag(root, 166, g_InputState.acceptsFocus);
+            SetInputFlag(root, 179, g_InputState.focusContext);
+        }
+    }
+    g_InputState = BuyInputState{};
+}
+void ApplyInputState(void * menu) {
+    if(!InputPassthrough()) { RestoreInputState(); return; }
+    auto root = menu ? Field<void *>(menu, 8) : nullptr;
+    if(!InputPanelSupported(root)) return;
+    // Native Open calls FullRefresh before CacheMenu. Do not change flags until
+    // we can save and restore this exact root through its weak handle.
+    if(g_MenuHandle == 0xFFFFFFFF00000000ULL || ResolveUi(g_MenuHandle) != root) return;
+    if(g_InputState.root != g_MenuHandle) RestoreInputState();
+    if(g_InputState.root == 0xFFFFFFFF00000000ULL) {
+        g_InputState.root = g_MenuHandle;
+        g_InputState.hitTest = InputFlag(root, 204);
+        g_InputState.hitTestChildren = InputFlag(root, 207);
+        g_InputState.acceptsFocus = InputFlag(root, 165);
+        g_InputState.focusContext = InputFlag(root, 178);
+    }
+    if(InputFlag(root, 204)) SetInputFlag(root, 203, false);
+    if(InputFlag(root, 207)) SetInputFlag(root, 206, false);
+    if(InputFlag(root, 165)) SetInputFlag(root, 166, false);
+    if(InputFlag(root, 178)) SetInputFlag(root, 179, false);
+    ReleaseMenuFocus(root);
+}
+intptr_t __fastcall InputFocus(void * input, void * ui, bool scroll, bool context) {
+    if(InputPassthrough() && WithinInputRoot(ui, InputRoot())) return 0;
+    return g_InputFocus(input, ui, scroll, context);
+}
+intptr_t __fastcall KeyInput(void * handler, void * event) {
+    auto root = InputPassthrough() ? InputRoot() : nullptr;
+    if(root && Field<void *>(static_cast<unsigned char *>(handler) - 32, 8) == root) return 0;
+    return g_KeyInput(handler, event);
+}
+struct OpeningInputScope {
+    void * previous;
+    OpeningInputScope(void * panel) : previous(g_OpeningRoot) { g_OpeningRoot = Field<void *>(panel, 8); }
+    ~OpeningInputScope() { g_OpeningRoot = previous; }
+};
+
 PanelSnapshot SnapshotPanel(void * ui) {
     PanelSnapshot result;
     result.address = ui;
@@ -270,8 +404,8 @@ PanelSnapshot SnapshotPanel(void * ui) {
     auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"panorama.dll"));
     auto table = Field<uintptr_t *>(ui, 0);
     // Also reject an unexpected dynamic panel type before reading private data.
-    if(table[100] != base + 0x111A20 || table[103] != base + 0x1119E0
-        || table[115] != base + 0x1127B0 || table[117] != base + 0x1118C0) return result;
+    if(table[100] != base + 0x111C30 || table[103] != base + 0x111BF0
+        || table[115] != base + 0x1129C0 || table[117] != base + 0x111AD0) return result;
     result.supported = true;
     result.parent = Field<void *>(ui, 24);
     result.visible = reinterpret_cast<bool (__fastcall *)(void *)>(table[34])(ui);
@@ -289,7 +423,7 @@ void CaptureBuySnapshot(void * menu, const char * phase) {
     s.time = GetTickCount64();
     s.tick = g_LastTick;
     s.hovered = Field<int>(menu, 664);
-    auto promoted = *reinterpret_cast<void **>(g_Base + 0x2528E20);
+    auto promoted = *reinterpret_cast<void **>(g_Base + 0x2526F40);
     if(promoted) s.promoEnabled = Field<uint8_t>(promoted, 88);
     s.promoSlot = Field<int>(menu, 640);
     s.item = Field<void *>(menu, 648);
@@ -335,11 +469,11 @@ void PrintBuySnapshots() {
         }
     }
 }
-bool Dispatch(size_t creator) {
-    void * engine = *reinterpret_cast<void **>(g_Base + 0x272EE40);
+bool DispatchOpenEvent() {
+    void * engine = *reinterpret_cast<void **>(g_Base + 0x272DC60);
     if(!engine) return false;
     void * event = nullptr;
-    reinterpret_cast<EventFn>(g_Base + creator)(&event, nullptr);
+    reinterpret_cast<EventFn>(g_Base + kOpenEventCreatorRva)(&event, nullptr);
     if(!event) return false;
     reinterpret_cast<void (__fastcall *)(void *, void **)>(Field<void **>(engine, 0)[47])(engine, &event);
     return true;
@@ -358,7 +492,14 @@ CEntityInstance * __fastcall GetPawn(int slot) {
 }
 CEntityInstance * __fastcall GetController(int slot) {
     if(g_Depth && InClient(_ReturnAddress()) && (slot == 0 || slot == -1)) return g_Controller;
-    return g_GetController(slot);
+    void * previous = MirvPov_PushHookReturnAddress(_ReturnAddress());
+    CEntityInstance * controller = nullptr;
+    __try {
+        controller = g_GetController(slot);
+    } __finally {
+        MirvPov_PopHookReturnAddress(previous);
+    }
+    return controller;
 }
 void * ObservedLoadout(void * inventory, unsigned int team, unsigned int slot) {
     if(!g_Controller || inventory != Field<void *>(g_Controller, 0x820)) return nullptr;
@@ -366,13 +507,13 @@ void * ObservedLoadout(void * inventory, unsigned int team, unsigned int slot) {
     // the observed player's chosen weapon definitions, not the viewer's loadout.
     const int count = Field<int>(inventory, 0x88);
     auto records = Field<unsigned char *>(inventory, 0x90);
-    auto manager = reinterpret_cast<void * (__fastcall *)()>(g_Base + 0x839F00)();
+    auto manager = reinterpret_cast<void * (__fastcall *)()>(g_Base + 0x839930)();
     if(records && count > 0 && count <= 256) {
         for(int i = 0; i < count; ++i) {
             auto record = records + i * 56;
             if(Field<uint16_t>(record, 48) == team && Field<uint16_t>(record, 50) == slot) {
                 auto item = reinterpret_cast<void * (__fastcall *)(void *, unsigned int, int, int)>(
-                    g_Base + 0x1130C10)(manager, Field<uint16_t>(record, 52), 0, 0);
+                    g_Base + 0x11381E0)(manager, Field<uint16_t>(record, 52), 0, 0);
                 if(item) { ++g_LoadoutHits; return item; }
             }
         }
@@ -381,7 +522,7 @@ void * ObservedLoadout(void * inventory, unsigned int team, unsigned int slot) {
     // definition table, exactly as the native loadout traversal does. The
     // direct team/slot lookup does not read the local equipped-item interface.
     {
-        auto item = reinterpret_cast<LoadoutFn>(g_Base + 0x83CAB0)(manager, team, slot);
+        auto item = reinterpret_cast<LoadoutFn>(g_Base + 0x83C4E0)(manager, team, slot);
         if(item) { ++g_LoadoutHits; return item; }
     }
     if(slot <= 57) ++g_LoadoutMisses; // Ignore native hover/special-slot sentinels.
@@ -404,6 +545,74 @@ char __fastcall Purchase(void * panel, unsigned int slot, void * button) {
 char __fastcall Sell(void * panel, int slot) {
     return g_Active ? 1 : g_Sell(panel, slot);
 }
+
+unsigned char * PreviewRecord(void * preview, int slot) {
+    if(!preview || slot < 0 || slot >= Field<int>(preview, 2288)) return nullptr;
+    auto records = Field<unsigned char *>(preview, 2296);
+    return records ? records + 160 * slot : nullptr;
+}
+bool OwnsGlovePreview(void * preview) {
+    if(!preview || !g_Hooked || !g_GlovesSupported || !g_Enabled || !g_Active || !g_Wanted
+        || !MIRV_POV_FEATURE_ACTIVE("buymenu") || !g_pEngineToClient
+        || !g_pEngineToClient->GetDemoFile()) return false;
+    auto menu = ResolveMenu();
+    return menu && Field<void *>(menu, 520) == preview;
+}
+void SyncPreviewGloves(void * preview, int slot, bool nativeUpdated) {
+    if(!OwnsGlovePreview(preview) || !MIRV_POV_FEATURE_ACTIVE("buymenu_gloves")) return;
+    auto record = PreviewRecord(preview, slot);
+    // Native spawn completion clears +144. Never write into a pending entity,
+    // the recorded pawn, or an entity that reused the preview's old index.
+    if(!record || Field<uint8_t>(record, 144)) return;
+    const auto handle = Field<uint32_t>(record, 0);
+    if(handle == 0xFFFFFFFF) return;
+    auto target = GetEntityFromIndex(handle & 0x7FFF);
+    auto source = ResolveEntity(g_PawnHandle, true);
+    if(!target || !source || target == source
+        || static_cast<uint32_t>(target->GetHandle().ToInt()) != handle
+        || 0 != strcmp(target->GetClassName(), "csgo_previewplayer")) return;
+
+    const auto & offsets = g_clientDllOffsets.C_CSPlayerPawn;
+    auto from = reinterpret_cast<unsigned char *>(source) + offsets.m_EconGloves;
+    auto to = reinterpret_cast<unsigned char *>(target) + offsets.m_EconGloves;
+    const auto definition = Field<uint16_t>(from, 442);
+    const bool custom = Field<uint8_t>(from, 488) && definition && definition != 0xFFFF && g_IsGloves(from);
+    const auto revision = Field<uint8_t>(source, offsets.m_nEconGlovesChanged);
+    if(custom) {
+        if(nativeUpdated || !g_GloveState.copied || g_GloveState.preview != handle
+            || g_GloveState.source != g_PawnHandle || g_GloveState.revision != revision
+            || !g_EqualItems(from, to)) {
+            // Use the game's C_EconItemView assignment, including dynamic
+            // paint/seed/wear attributes. A byte copy would alias owned buffers.
+            g_CopyItem(to, from);
+            Field<uint8_t>(target, offsets.m_bNeedToReApplyGloves) = 1;
+            ++g_GloveCopies;
+        }
+    } else if(Field<uint8_t>(to, 488) || Field<uint16_t>(to, 442)) {
+        // Missing/default recorded gloves must not inherit the viewer's skin.
+        g_ClearItem(to);
+        Field<uint8_t>(target, offsets.m_bNeedToReApplyGloves) = 1;
+        ++g_GloveClears;
+    }
+    g_GloveState.preview = handle;
+    g_GloveState.source = g_PawnHandle;
+    g_GloveState.revision = revision;
+    g_GloveState.copied = custom;
+}
+void __fastcall UpdatePreview(void * preview, int slot) {
+    // This update is deferred beyond the buy-menu callback's g_Depth scope.
+    // Match the live menu's weak handle instead of extending that global scope.
+    g_UpdatePreview(preview, slot);
+    SyncPreviewGloves(preview, slot, true);
+}
+void RestorePreviewGloves(void * menu) {
+    if(!g_GlovesSupported || !menu || g_GloveState.preview == 0xFFFFFFFF) return;
+    auto preview = Field<void *>(menu, 520);
+    auto record = preview ? PreviewRecord(preview, Field<int>(preview, 2284)) : nullptr;
+    if(record && Field<uint32_t>(record, 0) == g_GloveState.preview)
+        g_UpdatePreview(preview, Field<int>(preview, 2284));
+    g_GloveState = GloveState{};
+}
 int __fastcall Model(void * panel, void * item) {
     Scope scope;
     if(!scope.entered) return g_Model(panel, item);
@@ -419,7 +628,7 @@ intptr_t __fastcall SetModel(void * preview, const char * model) {
         // Native weapon selection is reusable, but its agent lookup uses the
         // viewer's equipped inventory. Bind the recorded pawn's model instead.
         model = nullptr;
-        reinterpret_cast<void * (__fastcall *)(void *, const char **)>(g_Base + 0x21C620)(g_Pawn, &model);
+        reinterpret_cast<void * (__fastcall *)(void *, const char **)>(g_Base + 0x21C3A0)(g_Pawn, &model);
         if(!model || !*model) model = g_Pawn->GetTeam() == 3
             ? "agents/models/ctm_sas/ctm_sas.vmdl" : "agents/models/tm_phoenix/tm_phoenix.vmdl";
         // Native preview setup stores the viewer's agent item ID in this slot.
@@ -454,6 +663,7 @@ intptr_t __fastcall Open(void * panel) {
     if(!g_Wanted || !g_Pawn || !g_Controller) return 0;
     // The native open handler toggles an already visible menu.
     if(Visible(panel)) return 0;
+    OpeningInputScope inputScope(panel);
     auto result = g_Open(panel);
     if(Visible(panel)) {
         CacheMenu(panel);
@@ -461,6 +671,7 @@ intptr_t __fastcall Open(void * panel) {
         g_PromoSetterCalled = g_LayoutSetterCalled = false;
         CaptureBuySnapshot(panel, "open-before-style");
         ApplyBuyStyles(panel);
+        ApplyInputState(panel);
         // Opening does not initialize the preview until a real mouse event.
         // Invalidate its weapon-only cache also when switching equal loadouts.
         Field<uint64_t>(panel, 528) = UINT64_MAX - 1;
@@ -477,6 +688,8 @@ intptr_t __fastcall Close(void * panel) {
     // Native viewer-side zone/close events must not override the recorded key.
     // Reset clears wanted first and always runs the full native restoration.
     if(g_Active && g_Wanted) return 0;
+    if(g_Active) RestorePreviewGloves(panel);
+    RestoreInputState();
     RestoreWashClasses();
     RestorePromoVisibility(panel);
     RestoreLayoutOffset(panel);
@@ -493,6 +706,7 @@ intptr_t __fastcall Refresh(void * panel) {
     Scope scope;
     auto result = g_Refresh(panel);
     ApplyBuyStyles(panel);
+    ApplyInputState(panel);
     return result;
 }
 intptr_t __fastcall FullRefresh(void * panel) {
@@ -501,12 +715,14 @@ intptr_t __fastcall FullRefresh(void * panel) {
     if(g_Active) Field<uint8_t>(panel, 568) = 0;
     auto result = g_FullRefresh(panel);
     ApplyBuyStyles(panel);
+    ApplyInputState(panel);
     return result;
 }
 intptr_t __fastcall Hover(void * panel) {
     Scope scope;
     auto result = g_Hover(panel);
     ApplyBuyStyles(panel);
+    ApplyInputState(panel);
     return result;
 }
 intptr_t __fastcall Think(void * panel) {
@@ -517,6 +733,7 @@ intptr_t __fastcall Think(void * panel) {
     }
     auto result = g_Think(panel);
     ApplyBuyStyles(panel);
+    ApplyInputState(panel);
     return result;
 }
 
@@ -544,6 +761,19 @@ bool MatchesBuild(HMODULE module, const unsigned char * expected) {
     CloseHandle(file);
     return ok;
 }
+
+bool ValidateOpenEventCreator(uintptr_t base) {
+    const auto * reference = reinterpret_cast<const uint8_t *>(base + kOpenEventCreatorReferenceRva);
+    const uint8_t lea[] = {0x48, 0x8D, 0x05};
+    if(0 != memcmp(reference, lea, sizeof(lea))) return false;
+    int32_t displacement = 0;
+    memcpy(&displacement, reference + sizeof(lea), sizeof(displacement));
+    const auto nextRva = static_cast<int64_t>(kOpenEventCreatorReferenceRva + sizeof(lea) + sizeof(displacement));
+    if(nextRva + displacement != static_cast<int64_t>(kOpenEventCreatorRva)) return false;
+    DWORD64 imageBase = 0;
+    const auto function = RtlLookupFunctionEntry(base + kOpenEventCreatorRva, &imageBase, nullptr);
+    return function && imageBase == base && function->BeginAddress == kOpenEventCreatorRva;
+}
 }
 
 void MirvPovBuyMenu_Initialize(HMODULE module) {
@@ -552,25 +782,47 @@ void MirvPovBuyMenu_Initialize(HMODULE module) {
         advancedfx::Warning("[mirv_pov_buymenu] unsupported client build/schema; simulation unavailable.\n");
         return;
     }
-    g_Base = reinterpret_cast<uintptr_t>(module);
-    reinterpret_cast<void (__fastcall *)(uint16_t *, const char *)>(g_Base + 0x1782790)(
+    const auto base = reinterpret_cast<uintptr_t>(module);
+    if(!ValidateOpenEventCreator(base)) {
+        advancedfx::Warning("[mirv_pov_buymenu] EventOpenBuyMenu creator validation failed; simulation unavailable.\n");
+        return;
+    }
+    g_Base = base;
+    reinterpret_cast<void (__fastcall *)(uint16_t *, const char *)>(g_Base + 0x1786CD0)(
         &g_HudWashClass, "hud-colorize-wash");
-    g_Open = reinterpret_cast<PanelFn>(g_Base + 0xDB54D0);
-    g_Close = reinterpret_cast<PanelFn>(g_Base + 0xD9E740);
-    g_Refresh = reinterpret_cast<PanelFn>(g_Base + 0xDB8820);
-    g_FullRefresh = reinterpret_cast<PanelFn>(g_Base + 0xDB88C0);
-    g_Hover = reinterpret_cast<PanelFn>(g_Base + 0xDBFB70);
-    g_Think = reinterpret_cast<PanelFn>(g_Base + 0xDA6A90);
-    g_GetPawn = reinterpret_cast<GetterFn>(g_Base + 0x96AAD0);
-    g_GetController = reinterpret_cast<GetterFn>(g_Base + 0x96AA90);
-    g_Loadout = reinterpret_cast<LoadoutFn>(g_Base + 0x904330);
-    g_LoadoutHover = reinterpret_cast<LoadoutFn>(g_Base + 0x904290);
-    g_Write = reinterpret_cast<WriteFn>(g_Base + 0xC94420);
-    g_Purchase = reinterpret_cast<PurchaseFn>(g_Base + 0xDA79A0);
-    g_Sell = reinterpret_cast<SellFn>(g_Base + 0xDA7CE0);
-    g_Model = reinterpret_cast<ModelFn>(g_Base + 0xDBE380);
-    g_Select = reinterpret_cast<SelectFn>(g_Base + 0xDB4D70);
-    g_SetModel = reinterpret_cast<SetModelFn>(g_Base + 0xE5C3B0);
+    g_Open = reinterpret_cast<PanelFn>(g_Base + 0xDB6B80);
+    g_Close = reinterpret_cast<PanelFn>(g_Base + 0xD9FD60);
+    g_Refresh = reinterpret_cast<PanelFn>(g_Base + 0xDB9ED0);
+    g_FullRefresh = reinterpret_cast<PanelFn>(g_Base + 0xDB9F70);
+    g_Hover = reinterpret_cast<PanelFn>(g_Base + 0xDC1220);
+    g_Think = reinterpret_cast<PanelFn>(g_Base + 0xDA80B0);
+    g_GetPawn = reinterpret_cast<GetterFn>(g_Base + 0x96AC20);
+    g_GetController = reinterpret_cast<GetterFn>(g_Base + 0x96ABE0);
+    g_Loadout = reinterpret_cast<LoadoutFn>(g_Base + 0x904580);
+    g_LoadoutHover = reinterpret_cast<LoadoutFn>(g_Base + 0x9044E0);
+    g_Write = reinterpret_cast<WriteFn>(g_Base + 0xC908D0);
+    g_Purchase = reinterpret_cast<PurchaseFn>(g_Base + 0xDA8F70);
+    g_Sell = reinterpret_cast<SellFn>(g_Base + 0xDA92B0);
+    g_Model = reinterpret_cast<ModelFn>(g_Base + 0xDBFA30);
+    g_Select = reinterpret_cast<SelectFn>(g_Base + 0xDB6420);
+    g_SetModel = reinterpret_cast<SetModelFn>(g_Base + 0xE5E770);
+    // Optional independently gated effect; unknown glove schema leaves the
+    // existing buy-menu simulation available with native preview cosmetics.
+    const auto & gloveOffsets = g_clientDllOffsets.C_CSPlayerPawn;
+    g_GlovesSupported = gloveOffsets.m_EconGloves == 0x17A0
+        && gloveOffsets.m_bNeedToReApplyGloves == 0x179D
+        && gloveOffsets.m_nEconGlovesChanged == 0x1D50;
+    if(g_GlovesSupported) {
+        g_UpdatePreview = reinterpret_cast<UpdatePreviewFn>(g_Base + 0xE67EE0);
+        g_CopyItem = reinterpret_cast<CopyItemFn>(g_Base + 0x1186C60);
+        g_EqualItems = reinterpret_cast<EqualItemsFn>(g_Base + 0x11877B0);
+        g_ClearItem = reinterpret_cast<ClearItemFn>(g_Base + 0x119D300);
+        g_IsGloves = reinterpret_cast<ItemPredicateFn>(g_Base + 0x119D3A0);
+    }
+    g_InputSupported = DiagnosticPanoramaSupported();
+    g_KeyInput = reinterpret_cast<KeyInputFn>(g_Base + 0xDAC6E0);
+    if(g_InputSupported) g_InputFocus = reinterpret_cast<InputFocusFn>(
+        reinterpret_cast<uintptr_t>(GetModuleHandleW(L"panorama.dll")) + 0x13A610);
     DetourTransactionBegin();
     DetourUpdateThread(GetCurrentThread());
     DetourAttach(&(PVOID &)g_Open, Open);
@@ -589,9 +841,16 @@ void MirvPovBuyMenu_Initialize(HMODULE module) {
     DetourAttach(&(PVOID &)g_Model, Model);
     DetourAttach(&(PVOID &)g_Select, Select);
     DetourAttach(&(PVOID &)g_SetModel, SetModel);
+    if(g_GlovesSupported) DetourAttach(&(PVOID &)g_UpdatePreview, UpdatePreview);
+    if(g_InputSupported) {
+        DetourAttach(&(PVOID &)g_KeyInput, KeyInput);
+        DetourAttach(&(PVOID &)g_InputFocus, InputFocus);
+    }
     g_Hooked = NO_ERROR == DetourTransactionCommit();
     if(g_Hooked) advancedfx::Message("[mirv_pov_buymenu] native simulation hooks installed.\n");
     else advancedfx::Warning("[mirv_pov_buymenu] detour transaction failed.\n");
+    if(!g_InputSupported) advancedfx::Warning("[mirv_pov_buymenu] unsupported panorama build; input passthrough unavailable.\n");
+    if(!g_GlovesSupported) advancedfx::Warning("[mirv_pov_buymenu] unsupported glove schema; observed preview gloves unavailable.\n");
 }
 
 void MirvPovBuyMenu_Reset() {
@@ -599,6 +858,7 @@ void MirvPovBuyMenu_Reset() {
     // Close synchronously before releasing the native panel/target. This also
     // restores the TeamCounter parent and mouse focus before a level unload.
     if(auto panel = ResolveMenu()) Close(panel);
+    RestoreInputState();
     RestoreWashClasses();
     g_PromoHidden = false;
     g_LayoutShifted = false;
@@ -611,6 +871,7 @@ void MirvPovBuyMenu_Reset() {
     g_LastTick = -1;
     g_SampledHover = INT_MIN;
     g_SettleFrames = 0;
+    g_GloveState = GloveState{};
 }
 
 void MirvPovBuyMenu_SetEnabled(bool enabled) {
@@ -620,6 +881,23 @@ void MirvPovBuyMenu_SetEnabled(bool enabled) {
 
 bool MirvPovBuyMenu_IsEnabled() {
     return g_Enabled;
+}
+
+void MirvPovBuyMenu_ReapplyInput() {
+    if(auto panel = ResolveMenu()) ApplyInputState(panel);
+    else RestoreInputState();
+}
+
+void MirvPovBuyMenu_ReapplyGloves() {
+    g_GloveState = GloveState{};
+    auto menu = ResolveMenu();
+    auto preview = menu ? Field<void *>(menu, 520) : nullptr;
+    if(!OwnsGlovePreview(preview)) return;
+    const int slot = Field<int>(preview, 2284);
+    if(!PreviewRecord(preview, slot)) return;
+    // Off runs the original equipment update to restore native cosmetics;
+    // on runs that same update and then copies the observed player's gloves.
+    UpdatePreview(preview, slot);
 }
 
 void MirvPovBuyMenu_Update() {
@@ -658,6 +936,7 @@ void MirvPovBuyMenu_Update() {
         }
         ApplyPromoVisibility(g_Panel);
         ApplyLayoutOffset(g_Panel);
+        ApplyInputState(g_Panel); // Also runs while the demo tick is paused.
     }
     if(g_Pending && GetTickCount64() - g_PendingSince > 1000) g_Pending = false;
     if(g_Panel && tickChanged) {
@@ -667,13 +946,21 @@ void MirvPovBuyMenu_Update() {
     } else if(!g_Panel && !g_Pending) {
         g_Pending = true;
         g_PendingSince = GetTickCount64();
-        if(!Dispatch(0xDB0100)) g_Pending = false;
+        if(!DispatchOpenEvent()) g_Pending = false;
+    }
+    if(auto menu = ResolveMenu()) {
+        auto preview = Field<void *>(menu, 520);
+        if(preview) SyncPreviewGloves(preview, Field<int>(preview, 2284), false);
     }
 }
 
 void MirvPovBuyMenu_PrintStatus() {
     g_Panel = ResolveMenu();
     advancedfx::Message("[mirv_pov_buymenu] enabled=%d\n", g_Enabled);
+    advancedfx::Message("[mirv_pov_buymenu] gloves_supported=%d gloves_enabled=%d glove_copies=%u glove_clears=%u\n",
+        g_GlovesSupported, MIRV_POV_FEATURE_ACTIVE("buymenu_gloves"), g_GloveCopies, g_GloveClears);
+    advancedfx::Message("[mirv_pov_buymenu] input_supported=%d input_passthrough=%d input_state_saved=%d\n",
+        g_InputSupported, InputPassthrough(), g_InputState.root != 0xFFFFFFFF00000000ULL);
     advancedfx::Message("[mirv_pov_buymenu] hooks=%d active=%d wanted=%d pending=%d visible=%d opens=%u closes=%u loadout_hits=%u loadout_misses=%u\n",
         g_Hooked, g_Active, g_Wanted, g_Pending, g_Panel && Visible(g_Panel),
         g_OpenCount, g_CloseCount, g_LoadoutHits, g_LoadoutMisses);
@@ -692,6 +979,12 @@ void MirvPovBuyMenu_PrintStatus() {
         currentPawn ? Field<uint8_t>(currentPawn, g_clientDllOffsets.C_CSPlayerPawn.m_bIsBuyMenuOpen) != 0 : 0,
         currentPawn ? static_cast<uint32_t>(currentPawn->GetHandle().ToInt()) : 0xFFFFFFFF,
         currentController ? static_cast<uint32_t>(currentController->GetHandle().ToInt()) : 0xFFFFFFFF);
+    if(g_GlovesSupported && currentPawn) {
+        auto gloves = reinterpret_cast<unsigned char *>(currentPawn) + g_clientDllOffsets.C_CSPlayerPawn.m_EconGloves;
+        advancedfx::Message("[mirv_pov_buymenu] glove_source_definition=%u initialized=%d revision=%u preview_handle=%u\n",
+            Field<uint16_t>(gloves, 442), Field<uint8_t>(gloves, 488) != 0,
+            Field<uint8_t>(currentPawn, g_clientDllOffsets.C_CSPlayerPawn.m_nEconGlovesChanged), g_GloveState.preview);
+    }
     // Read-only scan helps locate recorded open/close transitions in a demo.
     for(int i = 1; i <= GetHighestEntityIndex(); ++i) {
         auto controller = GetEntityFromIndex(i);
@@ -728,8 +1021,8 @@ void MirvPovBuyMenu_PrintStatus() {
                     continue;
                 }
                 const int result = reinterpret_cast<int (__fastcall *)(void *, void *, int, int *)>(
-                    g_Base + 0x8C0F30)(Field<void *>(g_Pawn, 0x12F8), item, 1, nullptr);
-                auto owned = reinterpret_cast<void * (__fastcall *)(void *, void *)>(g_Base + 0x8FF2C0)(
+                    g_Base + 0x8C1040)(Field<void *>(g_Pawn, 0x12F8), item, 1, nullptr);
+                auto owned = reinterpret_cast<void * (__fastcall *)(void *, void *)>(g_Base + 0x8FF450)(
                     Field<void *>(g_Pawn, 0x12F0), item);
                 advancedfx::Message("[mirv_pov_buymenu] slot=%d definition=%u price=%d acquire=%d owned_weapon=%d\n",
                     Field<int>(record, 64), Field<uint16_t>(item, 442), Field<int>(record, 80), result, owned != nullptr);

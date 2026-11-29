@@ -206,6 +206,8 @@ target_sources(${PROJECT_NAME} PRIVATE
     ../shared/ImageTransformer.cpp
     ../shared/ImageTransformer.h    
     ../shared/OutVideoStreamCreators.h
+    ../shared/OutputPathTemplate.cpp
+    ../shared/OutputPathTemplate.h
     ../shared/OpenExrOutput.cpp
     ../shared/OpenExrOutput.h    
     ../shared/RawOutput.cpp
@@ -307,6 +309,9 @@ target_sources(${PROJECT_NAME} PRIVATE
     MirvPovTeamID.cpp
     MirvPovTeamID.h
 
+    ClientRenderScopeOverlay.cpp
+    ClientRenderScopeOverlay.h
+
     ConsoleRs.cpp
     CVarRs.cpp
 
@@ -356,6 +361,12 @@ target_sources(${PROJECT_NAME} PRIVATE
 
 	SchemaSystem.cpp
 	SchemaSystem.h
+
+	SceneActionFilter.cpp
+	SceneActionFilter.h
+
+	EntMatPicker.cpp
+	EntMatPicker.h
 
 	SceneSystem.cpp
 	SceneSystem.h
