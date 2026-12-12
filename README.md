@@ -1,17 +1,17 @@
-# HLAE / AdvancedFX — CS2 POV Fixes
+# HLAE / AdvancedFX — CS2 POV, killfeed and seven-map weather
 
 English | [简体中文](README.zh-CN.md)
 
-This fork improves first-person CS2 demo playback: POV HUD and radar, player voice routing, grenade radio lines, damage and death feedback, pickup prompts, kill-reward notices, and optional replay of the recorded player's buy menu and scoreboard. It extends HLAE; it is not a standalone client or a guarantee of an exact live-match reconstruction.
+This HLAE fork adds three independent controls for editing offline CS2 demos. Use `mirv_pov` to recreate the observed player’s perspective, `mirv_deathmsg` to filter the killfeed, and `mirv_weather` for rain, wet surfaces, scene grading and thunder. Results depend on the recorded data and game build.
 
 **For offline demo playback and video creation only. Never join VAC-protected servers with HLAE: doing so risks a VAC ban. Fast-changing images and flashes may affect photosensitive users.**
 
 ## How to use
 
-1. Open this fork's [Releases](https://github.com/WangChuDi/advancedfx/releases) and download **`AfxHookSource2-<12-character-commit>-windows-x64.zip`**. The `*-source.zip` and GitHub-generated Source code archives are source code, not installable binaries.
-2. Install a complete, compatible [official HLAE](https://github.com/advancedfx/advancedfx/releases) first, preferably the upstream version used by the selected prerelease. This fork's ZIP contains a replacement DLL and licenses, not a complete HLAE installation.
-3. **Close CS2**, back up `<HLAE>/x64/AfxHookSource2.dll`, then extract the binary ZIP into **HLAE's `x64` directory** and replace that DLL. The final path must be `<HLAE>/x64/AfxHookSource2.dll`, without an extra archive folder. Do not extract into the CS2 game directory. Keep the bundled licenses and the rest of HLAE, including `resources/AfxHookSource2/snippets/mirv_script_voice.js`.
-4. Launch CS2 through HLAE, play a local demo, switch to the desired player's first-person view, and enter:
+1. Download **`Seven-map-storm-<12-character-commit>-test.zip`** from [this fork’s prereleases](https://github.com/M1styuki/advancedfx-killfeed-build/releases). The `*-source.zip` and GitHub Source code archives contain source only.
+2. Install a complete copy of [official HLAE](https://github.com/advancedfx/advancedfx/releases). The current package targets HLAE 2.193.2 and CS2 1.42.0.1. Check the release notes for other builds.
+3. **Close CS2** and extract the test ZIP beside **HLAE.exe**. Merge `x64` and `resources`, replacing `x64/AfxHookSource2.dll` and keeping the other files and licenses. Check for seven profiles in `resources/AfxHookSource2/cs2/mirv_weather/`. Do not unpack the whole ZIP inside `x64` or the game directory.
+4. Check the commit and DLL SHA-256 in `BUILD-INFO.txt`. Play a local demo through HLAE, select the player’s first-person view and enter the following command to enable POV.
 
 ```text
 mirv_pov 1
@@ -25,6 +25,28 @@ mirv_pov_scoreboard 1
 ```
 
 The buy menu follows the observed player's recorded open state, loadout and model; it does not perform real purchases or sales. The scoreboard follows the recorded scoreboard key. Both require `mirv_pov 1`; use `0` to disable each.
+
+## Seven-map weather and killfeed
+
+Dust2, Mirage, Cache, Inferno, Ancient, Nuke and Anubis have individual rain profiles. Wet-surface coverage varies by map. During playback, enable weather and check its status with these commands.
+
+```text
+mirv_weather 1
+mirv_weather status
+```
+
+By default, thunder is scheduled every 30 seconds of demo time. To add thunder for one player’s kills, spectate that player and add this rule once. `xTrace` binds to the player when you add the rule and stays bound after camera changes.
+
+```text
+mirv_deathmsg filter add attackerMatch=!xTrace block=1 lastRule=1
+mirv_weather lightning both
+```
+
+- The rule hides other players’ kills. Existing rules also affect the final result. Kill-triggered thunder requires at least one configured filter and a kill that survives filtering. Suicides and world kills do not trigger thunder.
+- `mirv_weather lightning` controls thunder scheduling only. Choose `demo`, `kills`, `both` (default) or `off`. There are no lightning visuals.
+- `mirv_weather 0` restores the environment and leaves the killfeed rules intact. `mirv_deathmsg filter clear` removes **all** rules, including any you had before this example.
+
+See the [storm guide in Chinese](doc/notes/seven-map-storm-user-guide.txt) for exposure, volume and diagnostics. The [weather data](delivery/README.md) has a separate PolyForm Noncommercial 1.0.0 license. Test packages are published after compilation. Visuals, audio, repeated seeks, performance and recording still need in-game verification.
 
 ## POV features and controls
 
@@ -52,13 +74,17 @@ mirv_pov_debug_feature deafen 0
 mirv_pov_debug_feature deafen 1
 ```
 
-All features below default to **on**, subject to the main switch and any parent controls. “Immediate” applies the setting immediately (UI changes may appear on the next update); “Re-enable” requires `mirv_pov 0` followed by `mirv_pov 1` when POV is already active. You can also configure features before enabling POV. Existing ringing audio can decay naturally after disabling deafening.
+All features below default to **on** except `hud_target_highlight`, which defaults to **off**, subject to the main switch and any parent controls. “Immediate” applies the setting immediately (UI changes may appear on the next update); “Re-enable” requires `mirv_pov 0` followed by `mirv_pov 1` when POV is already active. You can also configure features before enabling POV. Existing ringing audio can decay naturally after disabling deafening.
 
 | Feature | Effect / scope | Applies |
 | --- | --- | --- |
 | `hud` | Removes spectator panels/hotkey hints; restores POV health/ammo, buy-zone indicators and top-HUD player-name presentation/animation | Re-enable |
+| `buyzone` | Shows the lower-left shopping-cart icon only when buying is available for the POV player; requires `hud` | Immediate |
+| `round_damage` | Shows damage dealt/received, hit counts and kill icons under the top-HUD avatars after a demo round ends; requires `hud` | Immediate |
 | `teamid` | POV-relative teammate/enemy identifiers, respecting `spec_show_xray` | Re-enable |
 | `teamhealth` | Hides enemy health bars in the top HUD and clears stale observer markers | Re-enable |
+| `hud_target_highlight` | Highlights only the current POV player in the top HUD; requires `teamhealth` | Next HUD refresh |
+| `voice_location` | Localized map locations beside living teammates' names in the speaking HUD; requires POV voice | Next voice HUD refresh |
 | `radar` | Competitive teammate colors, red enemies, smoke-visible teammates and red C4 from the CT POV | Re-enable |
 | `soundcircle` | POV radar sound circles and footstep/source handling; also feeds some radio audio paths | Re-enable |
 | `radio` | Team radio, grenade-throw voice/text and related audio fallbacks | Re-enable |
@@ -71,6 +97,18 @@ All features below default to **on**, subject to the main switch and any parent 
 | `killreward` | POV kill-reward HUD notices, preferring native messages with event-derived fallback | Re-enable |
 | `buymenu_promo_hide` | Hides the spurious `PROMOTED Knife` entry; requires buy-menu replay | Immediate |
 | `buymenu_layout` | Separates the purchase column from the agent preview; requires buy-menu replay | Immediate |
+| `buymenu_input_passthrough` | Keeps the replayed buy menu visible while passing mouse/keyboard input to spectator/demo controls; requires buy-menu replay | Immediate |
+| `buymenu_gloves` | Uses the observed player's recorded gloves in the buy-menu character preview; requires buy-menu replay | Immediate |
+
+Buy-menu input passthrough defaults to on, including while playback is paused. The replayed menu cannot be hovered or clicked in this mode. Use `mirv_pov_debug_feature buymenu_input_passthrough 0` to restore its input handling and `1` to re-enable passthrough. Changing this control applies immediately; closing replay, changing targets, seeking, leaving the demo or disabling POV restores the menu's saved hit-test/focus flags. Other UI panels retain their focus and input handling.
+
+Buy-menu gloves default to on. `mirv_pov_debug_feature buymenu_gloves 0` restores native preview cosmetics; `1` reapplies the observed player's full glove item, including available skin attributes. This works while paused once the preview entity is ready. Missing/default recorded gloves use the agent's default gloves. Closing replay, changing targets, seeking, leaving the demo or disabling POV restores native preview cosmetics and clears the glove cache. The preference survives POV off/on; other buy-menu effects are independent. Actual rendering still needs in-game validation.
+
+Disabling `buyzone` clears the shopping-cart icon without changing other HUD effects. Re-enabling recalculates it from the current POV player; disabling POV or changing maps clears its class and cached state before native HUD updates resume.
+
+`hud_target_highlight` defaults to off. Use `mirv_pov_debug_feature hud_target_highlight 1` to enable the POV target marker, or `0` to disable it; enemy health bars stay hidden. Changes apply on the next native HUD refresh, including cached rows after a target change or seek. Disabling POV resumes native observer markers. The preference survives POV off/on and keeps no panel or entity pointers.
+
+`round_damage` uses the game's native damage records and presentation. When GOTV has no native records, it reads the demo's damage/death events in the background and publishes the reconstructed values to the same native panels. The fallback counts damage events as hits and removes lethal overkill; special damage types may differ from live hit-count rules. Seeking and switching POV use the current round and playback tick. Disabling the effect immediately hides its panels without affecting other HUD effects; re-enabling restores the current report. Leaving the demo or changing maps clears owned UI state and cancels the old index.
 
 The death-screen and banner switches control separate effects, not duplicates of the broader `mirv_pov_death_feedback` command. Radio is presented as one user-facing module; internal radio paths are not needed for normal use.
 
@@ -95,7 +133,7 @@ Run `mirv_pov_debug_feature` without arguments to inspect active/configured stat
 
 ## License
 
-`mirv_pov` and its integration modifications are **AGPL-3.0-only**; a combined DLL containing them is distributed under that license. Separate AdvancedFX and third-party sources retain their original licenses. See [NOTICE.md](NOTICE.md) and the [POV license scope](AfxHookSource2/MIRV_POV_LICENSE.md). Each release includes a matching `*-source.zip` with corresponding source.
+`mirv_pov` and its integration modifications are **AGPL-3.0-only**; a combined DLL containing them is distributed under that license. Separate AdvancedFX and third-party sources retain their original licenses. See the [license overview](LICENSE), [AGPL text](LICENSE-AGPL-3.0.txt), [NOTICE.md](NOTICE.md) and the [POV license scope](AfxHookSource2/MIRV_POV_LICENSE.md). Each release includes a matching `*-source.zip` with corresponding source.
 
 ## Original HLAE documentation
 

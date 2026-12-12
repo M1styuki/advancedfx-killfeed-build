@@ -1629,12 +1629,12 @@ static void __fastcall HandleHudDeathNotice(
 
 	// These offsets are resolved by Addresses_InitClientDll before HookDeathMsg.
 	// Missing offsets disable lifetime writes only; filter/block still work.
-	const bool lifetimeOffsetsReady = AFXADDR_GET(cs2_deathmsg_lifetime_offset)
-		&& AFXADDR_GET(cs2_deathmsg_lifetimemod_offset);
+	const bool lifetimeOffsetsReady = AFXADDR_INVALID != AFXADDR_GET(cs2_client_CCSGO_HudDeathNotice_lifetime_offset)
+		&& AFXADDR_INVALID != AFXADDR_GET(cs2_client_CCSGO_HudDeathNotice_lifetimemod_offset);
 	float * pDeathNoticeLifetime = lifetimeOffsetsReady
-		? reinterpret_cast<float *>(hudDeathNotice + AFXADDR_GET(cs2_deathmsg_lifetime_offset)) : nullptr;
+		? reinterpret_cast<float *>(hudDeathNotice + AFXADDR_GET(cs2_client_CCSGO_HudDeathNotice_lifetime_offset)) : nullptr;
 	float * pDeathNoticeLocalPlayerLifetimeMod = lifetimeOffsetsReady
-		? reinterpret_cast<float *>(hudDeathNotice + AFXADDR_GET(cs2_deathmsg_lifetimemod_offset)) : nullptr;
+		? reinterpret_cast<float *>(hudDeathNotice + AFXADDR_GET(cs2_client_CCSGO_HudDeathNotice_lifetimemod_offset)) : nullptr;
 	float orgDeathNoticeLifetime = 0.0f, orgDeathNoticeLocalPlayerLifetimeMod = 0.0f;
 	MyDeathMsgGameEventWrapper myWrapper(gameEvent);
 
@@ -2216,7 +2216,7 @@ void HookDeathMsg(HMODULE clientDll) {
 		MirvPovDeathPanel_ResolveEntityTokenAddress(clientDll));
 	// Restore the upstream killfeed handler independently of the POV listener.
 	g_OriginalHudDeathNoticePlayerDeath = reinterpret_cast<HudDeathNoticePlayerDeath_t>(
-		getAddress(clientDll, "48 89 4C 24 ?? 55 53 41 54 41 57 48 8D AC 24 ?? ?? ?? ?? 48 81 EC ?? ?? ?? ?? 48 8B 02"));
+		AFXADDR_GET(cs2_client_CCSGO_HudDeathNotice_HandlePlayerDeath));
 	getPanoramaAddrsFromClient(clientDll);
 
 	if(nullptr != g_OriginalHudDeathNoticePlayerDeath && nullptr != g_MirvPovHashString) {
@@ -2230,7 +2230,7 @@ void HookDeathMsg(HMODULE clientDll) {
 			&& nullptr != g_Original_getLocalSteamId;
 		if(nullptr == g_Original_getLocalSteamId)
 			advancedfx::Warning("AFXERROR: mirv_deathmsg localPlayer helper missing.\n");
-		if(!AFXADDR_GET(cs2_deathmsg_lifetime_offset) || !AFXADDR_GET(cs2_deathmsg_lifetimemod_offset))
+		if(AFXADDR_INVALID == AFXADDR_GET(cs2_client_CCSGO_HudDeathNotice_lifetime_offset) || AFXADDR_INVALID == AFXADDR_GET(cs2_client_CCSGO_HudDeathNotice_lifetimemod_offset))
 			advancedfx::Warning("AFXERROR: mirv_deathmsg lifetime offsets missing; lifetime overrides disabled.\n");
 	} else {
 		advancedfx::Warning("AFXERROR: HudDeathNotice handler or event hash missing; killfeed hook unavailable.\n");

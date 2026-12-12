@@ -22,10 +22,12 @@ jobs:
       - name: Sync main from upstream
         env:
           GH_TOKEN: ${{ github.token }}
+          ISSUES_ENABLED: ${{ github.event.repository.has_issues }}
           CONFLICT_ISSUE_TITLE: "Upstream sync conflict"
         shell: bash
         run: |
           response_file="$(mktemp)"
+          trap 'rm -f "$response_file"' EXIT
           status_code="$(
             curl --silent --show-error \
               --output "$response_file" \
@@ -40,37 +42,36 @@ jobs:
 
           cat "$response_file"
 
-          open_issue="$(
-            gh issue list \
-              --repo "$GITHUB_REPOSITORY" \
-              --state open \
-              --search "${CONFLICT_ISSUE_TITLE} in:title" \
-              --json number,title \
-              --jq ".[] | select(.title == env.CONFLICT_ISSUE_TITLE) | .number" \
-              | head -n 1
-          )"
+          case "$status_code" in
+            200)
+              echo "Upstream sync succeeded." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            409)
+              echo "::error::Upstream merge conflict. Merge upstream/main locally and rerun Sync upstream."
+              echo "Upstream sync blocked by merge conflicts (HTTP 409). Resolve them on main and rerun this workflow." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *)
+              echo "::error::Upstream sync failed with HTTP $status_code."
+              exit 1
+              ;;
+          esac
 
-          if [[ "$status_code" == "200" ]]; then
-            if [[ -n "$open_issue" ]]; then
-              gh issue close "$open_issue" \
-                --repo "$GITHUB_REPOSITORY" \
-                --comment "Upstream synchronization is working again. Closing this notification automatically."
+          # Issue notifications are optional and must not change the merge result.
+          if [[ "$ISSUES_ENABLED" == "true" ]]; then
+            if ! open_issue="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+                --search "$CONFLICT_ISSUE_TITLE in:title" --json number,title \
+                --jq '[.[] | select(.title == env.CONFLICT_ISSUE_TITLE)][0].number // empty')"; then
+              echo "::warning::Could not look up the sync issue."
+            elif [[ "$status_code" == 409 && -z "$open_issue" ]]; then
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$CONFLICT_ISSUE_TITLE" \
+                --body "Resolve the upstream/main merge conflicts on main, then rerun Sync upstream. $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+                || echo "::warning::Could not create the conflict issue."
+            elif [[ "$status_code" == 200 && -n "$open_issue" ]]; then
+              gh issue close "$open_issue" --repo "$GITHUB_REPOSITORY" \
+                --comment "Upstream synchronization succeeded." \
+                || echo "::warning::Could not close the conflict issue."
             fi
-            exit 0
+          elif [[ "$status_code" == 409 ]]; then
+            echo "Issues are disabled. This workflow reports the conflict here." >> "$GITHUB_STEP_SUMMARY"
           fi
-
-          if [[ "$status_code" == "409" ]]; then
-            if [[ -z "$open_issue" ]]; then
-              gh issue create \
-                --repo "$GITHUB_REPOSITORY" \
-                --title "$CONFLICT_ISSUE_TITLE" \
-                --assignee "$GITHUB_REPOSITORY_OWNER" \
-                --body "The scheduled upstream synchronization could not merge upstream/main into main because of conflicts. Resolve the conflicts manually, then re-run the Sync upstream workflow."
-            fi
-
-            echo "Upstream synchronization failed because of merge conflicts." >&2
-            exit 1
-          fi
-
-          echo "Upstream synchronization failed with HTTP status ${status_code}." >&2
-          exit 1
+          [[ "$status_code" == 200 ]]

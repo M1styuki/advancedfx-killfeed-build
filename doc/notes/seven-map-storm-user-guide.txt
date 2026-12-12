@@ -77,5 +77,6 @@ storm 行的 paused 是最后一帧的 Demo 暂停状态；暂停时 rainAudio/t
 七图光照、真实雨声/雷声、保留/隐藏击杀对照、多杀、无 filter 规则、暂停/连续回退、满白闪光、MSAA 2x/4x/8x 及录制均需游戏内验收。
 编译或状态计数成功不等于以上效果已经被实际确认。
 
-安装目录：完整 HLAE 2.192.6。成品包含 x64 DLL 与原有七图 resources。
+退出 CS2 后，将测试包解压到完整的 HLAE 2.193.2 根目录，合并 x64 和 resources 文件夹。
+核对 BUILD-INFO.txt 中的提交号与 DLL SHA-256。请保留原有 HLAE 文件和许可证。
 完整对应源码和软件许可证随包/同页保留；天气数据独立保留 PolyForm Noncommercial 1.0.0、NOTICE 和 PROVENANCE。

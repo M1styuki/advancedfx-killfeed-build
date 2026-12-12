@@ -212,4 +212,4 @@ private:
     bool m_RenderThread_FrameBegun = false;
     DWORD m_CurrentThreadId=0;
 };
- 
+

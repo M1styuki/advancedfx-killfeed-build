@@ -33,14 +33,13 @@ bool Hook_Client_RenderScopeOverlay() {
         bFirstRun = false;
         if(AFXADDR_GET(cs2_client_RenderInitScopeOverlay)) {
             g_Org_Client_RenderScopeOverlay = (Client_RenderScopeOverlay_t)AFXADDR_GET(cs2_client_RenderInitScopeOverlay);
+            DetourTransactionBegin();
+            DetourUpdateThread(GetCurrentThread());
 
-    		DetourTransactionBegin();
-	    	DetourUpdateThread(GetCurrentThread());
-		
 		    DetourAttach(&(PVOID&)g_Org_Client_RenderScopeOverlay, My_Client_RenderScopeOverlay);
 
             bFirstResult = NO_ERROR == DetourTransactionCommit();
-		
+
 		    if(!bFirstResult) ErrorBox("Hook_Client_RenderScopeOverlay failed.");
         }
     }

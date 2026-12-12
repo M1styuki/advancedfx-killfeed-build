@@ -89,6 +89,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $binaryRoot | Out-Null
           Copy-Item -LiteralPath $source -Destination (Join-Path $binaryRoot "AfxHookSource2.dll")
           Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "LICENSE") -Destination $binaryRoot
+          Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "LICENSE-AGPL-3.0.txt") -Destination $binaryRoot
           Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "NOTICE.md") -Destination $binaryRoot
           Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "LICENSES") -Destination $binaryRoot -Recurse
           Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "AfxHookSource2/MIRV_POV_LICENSE.md") -Destination $binaryRoot
@@ -192,13 +193,33 @@ jobs:
           if (!(Test-Path -LiteralPath $binary) -or !(Test-Path -LiteralPath $source)) { throw 'Missing corresponding binary/source archives' }
           New-Item -ItemType Directory -Path stage/x64,release -Force | Out-Null
           Expand-Archive -LiteralPath $binary -DestinationPath stage/x64
-          Expand-Archive -LiteralPath delivery/seven-map-weather-resources.zip -DestinationPath stage
+          $weather = 'delivery/seven-map-weather-resources.zip'
+          $digest = (Get-FileHash -LiteralPath $weather -Algorithm SHA256).Hash
+          if ((Get-Content -Raw delivery/README.md) -notmatch "SHA256: $digest\b") { throw 'Unexpected weather archive hash' }
+          Expand-Archive -LiteralPath $weather -DestinationPath stage
+          $root = 'stage/resources/AfxHookSource2/cs2'
+          $profiles = Select-String -Path AfxHookSource2/MirvWeather.cpp -Pattern '\{\s*"(de_\w+)",\s*"(\w+\.txt)",\s*(\d+),\s*(\d+)\s*\}'
+          if ($profiles.Count -ne 7) { throw 'Expected seven map profiles in MirvWeather.cpp' }
+          foreach ($profile in $profiles) {
+            $map, $file, $rain, $materials = $profile.Matches[0].Groups[1..4].Value
+            $rows = Get-Content -LiteralPath "$root/mirv_weather/$file"
+            if ($rows[0] -cne "MIRV_MAP_WEATHER_2 $map $rain $materials" -or
+                @($rows -cmatch '^rain ').Count -ne [int]$rain -or
+                @($rows -cmatch '^material ').Count -ne [int]$materials -or
+                @($rows -cmatch '^environment ').Count -ne 1) { throw "Invalid weather profile for $map" }
+            foreach ($line in ($rows -cmatch '^material ')) {
+              $wet = ($line -split '\s+')[2]
+              if (!(Test-Path -LiteralPath "$root/${wet}_c" -PathType Leaf)) { throw "Missing $wet for $map" }
+            }
+            Write-Host "$map validated ($rain rain positions, $materials material mappings)"
+          }
+          if (!(Test-Path -LiteralPath "$root/particles/mirv_weather/dust2_rain.vpcf_c" -PathType Leaf)) { throw 'Missing rain particle' }
           Copy-Item -LiteralPath doc/notes/seven-map-storm-user-guide.txt -Destination stage/使用说明.txt
           @(
             "DLL/source build commit: $env:GITHUB_SHA"
             "Build run: https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
             'Build: Windows Release x64 success'
-            'Official upstream: d732556bb62d8e6b594cec23dcb3f5ebe2f43fbe (HLAE 2.193.2 / CS2 1.42.0.1)'
+            'Base release: HLAE 2.193.2 / CS2 1.42.0.1'
             'Seven-map visual and repeated-seek acceptance: pending'
             ('DLL SHA256: ' + (Get-FileHash -LiteralPath stage/x64/AfxHookSource2.dll -Algorithm SHA256).Hash)
           ) | Set-Content -LiteralPath stage/BUILD-INFO.txt -Encoding utf8
@@ -212,9 +233,9 @@ jobs:
           $shortSha = $env:GITHUB_SHA.Substring(0, 12)
           $tag = "seven-map-storm-$shortSha"
           @(
-            'Extend seven-map weather with guarded native sun/exposure, before-UI grading and owned rain/thunder audio. Thunder is scheduled from demo time and from the final kept killfeed result; the cancelled lightning visuals are not generated. Preserve the user-selected night-rain sky and original seven-map resource profiles. Additional static puddle meshes and baked-lighting rebuilds remain outside this controller.'
+            'CS2 demo playback with POV fixes, independent killfeed filters and seven-map weather. Thunder follows demo time or kills retained by configured filters. No lightning visuals.'
             ''
-            'Use a complete official HLAE 2.193.2 installation. Download the Seven-map-storm test ZIP for the replacement DLL, separate weather data and Chinese instructions. It does not replace game maps or require a separate launcher.'
+            'Use a complete official HLAE 2.193.2 installation. Close CS2 and extract the Seven-map-storm test ZIP at the HLAE root to merge x64 and resources. See BUILD-INFO.txt and the included Chinese guide. It does not replace game maps or require a separate launcher.'
             ''
             "DLL and complete corresponding source commit: $env:GITHUB_SHA. Windows Release x64 build passed; in-game seven-map indoor/outdoor, native ground, restore/seek, performance and recording acceptance is pending."
             ''

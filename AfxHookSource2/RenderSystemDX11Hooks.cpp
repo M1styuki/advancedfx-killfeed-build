@@ -9,17 +9,18 @@
 #include "WrpConsole.h"
 #include "CamIO.h"
 #include "MirvFix.h"
-#include "MirvColors.h"
 #include "MirvPovFeedback.h"
 #include "MirvPovCore.h"
 #include "DeathMsg.h"
 #include "MirvPovDeathPanel.h"
 #include "ClientEntitySystem.h"
+#include "MirvColors.h"
 #include "ClientRenderScopeOverlay.h"
 #include "MirvTime.h"
 
 #include "RenderCommands.h"
 #include "StreamSettings.h"
+#include "addresses.h"
 
 #include "../shared/AfxDetours.h"
 #include "../shared/binutils.h"
@@ -594,6 +595,15 @@ bool RenderSystemDX11_DeathFade_IsActive() {
     return g_DeathFadeActive.load(std::memory_order_acquire)
         || g_DeathFadeClearPending.load(std::memory_order_acquire)
         || g_DeathFadeDueCurtime.load(std::memory_order_acquire) >= 0.0f;
+}
+
+typedef void(__fastcall* SoftwareCommandList_QueueCallback_t)(void* pCommandList, void* pCallback);
+
+SoftwareCommandList_QueueCallback_t Get_SoftwareCommandList_QueueCallback(void* pCommandList) {
+    AfxAddr idx = AFXADDR_GET(cs2_rendersystem_CRenderContextDx11_SoftwareCommandList_QueueCallback_vtable_idx);
+    if (!pCommandList || idx == AFXADDR_INVALID) return nullptr;
+
+    return (SoftwareCommandList_QueueCallback_t)(*(void***)pCommandList)[idx];
 }
 
 void GetViewportSize(ID3D11DeviceContext * pContext, UINT & outWidth, UINT & outHeight) {
@@ -3197,13 +3207,13 @@ private:
     bool m_Depth;
 };
 
-const size_t g_SoftwareCommandList_QueueCallback_Offset = 142;
 
 bool BlockColorDepth(void* pCRenderContextDx11_SoftwareCommandList, bool bColor, bool bDepth) {
     if (pCRenderContextDx11_SoftwareCommandList) {
-        auto fnQueueCallback = (void(__fastcall*)(void* pCRenderContextDx11_SoftwareCommandList, void* pCallback))(*(void***)pCRenderContextDx11_SoftwareCommandList)[g_SoftwareCommandList_QueueCallback_Offset];
-        fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CAfxRenderCallbackBlockBuffers(bColor, bDepth));
-        return true;
+		if (auto fnQueueCallback = Get_SoftwareCommandList_QueueCallback(pCRenderContextDx11_SoftwareCommandList)) {
+			fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CAfxRenderCallbackBlockBuffers(bColor, bDepth));
+			return true;
+		}
     }
     return false;
 }
@@ -3522,9 +3532,9 @@ HRESULT STDMETHODCALLTYPE New_Present( void * This,
 
         if(!g_Present_Suppress) DrawStreamPreviewToSwapChain();
 
-        HRESULT result =g_Present_Suppress ? g_Present_LastResult : (g_Present_LastResult = g_OldPresent(This, SyncInterval, Flags));
+        HRESULT result = g_Present_Suppress ? g_Present_LastResult : (g_Present_LastResult = g_OldPresent(This, SyncInterval, Flags));
         g_Present_Suppress = false;
-        
+
         After_Present();
 
         return result;
@@ -3784,11 +3794,12 @@ unsigned char * __fastcall New_SceneSystem_CreateRenderContextPtr1(unsigned char
 		//   }
 
         if (void* pCRenderContextDx11_SoftwareCommandList = *(void**)param_1) {
-            auto fnQueueCallback = (void(__fastcall*)(void* pCRenderConStextDx11_SoftwareCommandList, void* pCallback))(*(void***)pCRenderContextDx11_SoftwareCommandList)[g_SoftwareCommandList_QueueCallback_Offset];
-            va_list args;
-            va_start(args, fmt);
-            fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CRenderSystemConsolePrint(1, saveFmt,args));
-            va_end(args);
+			if (auto fnQueueCallback = Get_SoftwareCommandList_QueueCallback(pCRenderContextDx11_SoftwareCommandList)) {
+				va_list args;
+				va_start(args, fmt);
+				fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CRenderSystemConsolePrint(1, saveFmt,args));
+				va_end(args);
+			}
         }
     }
 
@@ -3800,20 +3811,23 @@ unsigned char * __fastcall New_SceneSystem_CreateRenderContextPtr1(unsigned char
         if(pszArg0 && 0 == strcmp("Player 0",pszArg0) && pszArg1) {
             if (0 == strcmp("Clear Color Depth Stencil", pszArg1)) {
                 if (void* pCRenderContextDx11_SoftwareCommandList = *(void**)param_1) {
-                    auto fnQueueCallback = (void(__fastcall*)(void* pCRenderContextDx11_SoftwareCommandList, void* pCallback))(*(void***)pCRenderContextDx11_SoftwareCommandList)[g_SoftwareCommandList_QueueCallback_Offset];
-                    fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CAfxRenderCallbackBeforeClear());
+					if (auto fnQueueCallback = Get_SoftwareCommandList_QueueCallback(pCRenderContextDx11_SoftwareCommandList)) {
+						fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CAfxRenderCallbackBeforeClear());
+					}
                 }
             }
             else if (0 == strcmp("ClearSmokeTargets (4)", pszArg1)) {
                 if (void* pCRenderContextDx11_SoftwareCommandList = *(void**)param_1) {
-                    auto fnQueueCallback = (void(__fastcall*)(void* pCRenderContextDx11_SoftwareCommandList, void* pCallback))(*(void***)pCRenderContextDx11_SoftwareCommandList)[g_SoftwareCommandList_QueueCallback_Offset];
-                    fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CAfxRenderCallbackBeforeMaybeDrawSmoke());
+					if (auto fnQueueCallback = Get_SoftwareCommandList_QueueCallback(pCRenderContextDx11_SoftwareCommandList)) {
+						fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CAfxRenderCallbackBeforeMaybeDrawSmoke());
+					}
                 }
             }
             else if (0 == strcmp("ClearSmokeTargets", pszArg1)) {
                 if (void* pCRenderContextDx11_SoftwareCommandList = *(void**)param_1) {
-                    auto fnQueueCallback = (void(__fastcall*)(void* pCRenderContextDx11_SoftwareCommandList, void* pCallback))(*(void***)pCRenderContextDx11_SoftwareCommandList)[g_SoftwareCommandList_QueueCallback_Offset];
-                    fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CAfxRenderCallbackAfterMaybeSmokeDrawn());
+					if (auto fnQueueCallback = Get_SoftwareCommandList_QueueCallback(pCRenderContextDx11_SoftwareCommandList)) {
+						fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CAfxRenderCallbackAfterMaybeSmokeDrawn());
+					}
                 }
             }
         }
@@ -3824,8 +3838,9 @@ unsigned char * __fastcall New_SceneSystem_CreateRenderContextPtr1(unsigned char
         const char * pszArg0 = va_arg(args, const char *);
         if(pszArg0 && 0 == strcmp("CSGOHud",pszArg0)) {
             if (void* pCRenderContextDx11_SoftwareCommandList = *(void**)param_1) {
-                auto fnQueueCallback = (void(__fastcall*)(void* pCRenderContextDx11_SoftwareCommandList, void* pCallback))(*(void***)pCRenderContextDx11_SoftwareCommandList)[g_SoftwareCommandList_QueueCallback_Offset];
-                fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CAfxRenderCallbackBeforeCSGOHud());
+				if (auto fnQueueCallback = Get_SoftwareCommandList_QueueCallback(pCRenderContextDx11_SoftwareCommandList)) {
+					fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CAfxRenderCallbackBeforeCSGOHud());
+				}
             }
         }
     }
@@ -3833,13 +3848,15 @@ unsigned char * __fastcall New_SceneSystem_CreateRenderContextPtr1(unsigned char
 }
 
 void QueueCallbackBeforePostProcessing(void* pCRenderContextDx11_SoftwareCommandList) {
-    auto fnQueueCallback = (void(__fastcall*)(void* pCRenderContextDx11_SoftwareCommandList, void* pCallback))(*(void***)pCRenderContextDx11_SoftwareCommandList)[g_SoftwareCommandList_QueueCallback_Offset];
-    fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CAfxRenderCallbackBeforePostProcessing());
+	if (auto fnQueueCallback = Get_SoftwareCommandList_QueueCallback(pCRenderContextDx11_SoftwareCommandList)) {
+		fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CAfxRenderCallbackBeforePostProcessing());
+	}
 }
 
 void QueueCallbackAfterPostProcessing(void* pCRenderContextDx11_SoftwareCommandList) {
-    auto fnQueueCallback = (void(__fastcall*)(void* pCRenderContextDx11_SoftwareCommandList, void* pCallback))(*(void***)pCRenderContextDx11_SoftwareCommandList)[g_SoftwareCommandList_QueueCallback_Offset];
-    fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CAfxRenderCallbackAfterPostProcessing());
+	if (auto fnQueueCallback = Get_SoftwareCommandList_QueueCallback(pCRenderContextDx11_SoftwareCommandList)) {
+		fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CAfxRenderCallbackAfterPostProcessing());
+	}
 }
 
 class CAfxRenderCallbackBeforePanoramaEngineConsole : public IRenderThreadCallback
@@ -3858,8 +3875,9 @@ public:
 };
 
 void QueueCallbackBeforePanoramaEngineConsole(void* pCRenderContextDx11_SoftwareCommandList) {
-    auto fnQueueCallback = (void(__fastcall*)(void* pCRenderContextDx11_SoftwareCommandList, void* pCallback))(*(void***)pCRenderContextDx11_SoftwareCommandList)[g_SoftwareCommandList_QueueCallback_Offset];
-    fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CAfxRenderCallbackBeforePanoramaEngineConsole());
+	if (auto fnQueueCallback = Get_SoftwareCommandList_QueueCallback(pCRenderContextDx11_SoftwareCommandList)) {
+		fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CAfxRenderCallbackBeforePanoramaEngineConsole());
+	}
 }
 
 typedef unsigned char* (__fastcall* SceneSystem_CreateRenderContextPtr2_t)(unsigned char* param_1, unsigned char param_2, void* pDevice, const char * fmt, ...);
@@ -3871,8 +3889,9 @@ unsigned char * __fastcall New_SceneSystem_CreateRenderContextPtr2(unsigned char
 
     if (fmt && 0 == strcmp(fmt, "UpdateBuffers")) {
         if (void* pCRenderContextDx11_SoftwareCommandList = *(void**)param_1) {
-            auto fnQueueCallback = (void(__fastcall*)(void* pCRenderContextDx11_SoftwareCommandList, void* pCallback))(*(void***)pCRenderContextDx11_SoftwareCommandList)[g_SoftwareCommandList_QueueCallback_Offset];
-            fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CAfxRenderCallbackUpdateBuffers());
+			if (auto fnQueueCallback = Get_SoftwareCommandList_QueueCallback(pCRenderContextDx11_SoftwareCommandList)) {
+				fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CAfxRenderCallbackUpdateBuffers());
+			}
         }
     }
 
@@ -3880,11 +3899,12 @@ unsigned char * __fastcall New_SceneSystem_CreateRenderContextPtr2(unsigned char
         const char * saveFmt = fmt ? fmt : "[nullptr]";
 
         if (void* pCRenderContextDx11_SoftwareCommandList = *(void**)param_1) {
-            auto fnQueueCallback = (void(__fastcall*)(void* pCRenderContextDx11_SoftwareCommandList, void* pCallback))(*(void***)pCRenderContextDx11_SoftwareCommandList)[g_SoftwareCommandList_QueueCallback_Offset];
-            va_list args;
-            va_start(args, fmt);
-            fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CRenderSystemConsolePrint(2, saveFmt, args));
-            va_end(args);
+			if (auto fnQueueCallback = Get_SoftwareCommandList_QueueCallback(pCRenderContextDx11_SoftwareCommandList)) {
+				va_list args;
+				va_start(args, fmt);
+				fnQueueCallback(pCRenderContextDx11_SoftwareCommandList, new CRenderSystemConsolePrint(2, saveFmt, args));
+				va_end(args);
+			}
         }
     }
 
@@ -3954,27 +3974,10 @@ void Hook_RenderSystemDX11(void * hModule) {
             } else ErrorBox("Failed to get d3d11.dll module handle.");
         } else ErrorBox("Failed rendersystemdx11 import hooks.");
 
-        Afx::BinUtils::MemRange textRange = Afx::BinUtils::MemRange::FromEmpty();
-        Afx::BinUtils::MemRange dataRange = Afx::BinUtils::MemRange::FromEmpty();
-        {
-            Afx::BinUtils::ImageSectionsReader sections((HMODULE)hModule);
-            if(!sections.Eof()) {
-                textRange = sections.GetMemRange();
-                sections.Next();
-                if(!sections.Eof()){
-                    dataRange = sections.GetMemRange();
-                }
-            }
-        }
-
-        // See MirvColors.cpp "g_Original_renderSmokes"
-		//     buf = (**(code **)(*param_2 + 0x100))(param_2, 0x9c0, &data);   // Lock, returns a handle
-		//     ... loop
-		//     (**(code **)(*param_2 + 0x108))(param_2, buf, 0x9c0);           // Unlock, gets the handle
-		if(void ** vtable = (void**)Afx::BinUtils::FindClassVtable((HMODULE)hModule,".?AVCRenderContextDx11_SoftwareCommandLists@@", 0, 0x0)) {
-			AfxDetourPtr(&(vtable[32]),New_CRenderContextDx11_SoftwareCommandLists_LockDynamicConstantBuffer,(PVOID*)&g_Old_CRenderContextDx11_SoftwareCommandLists_LockDynamicConstantBuffer);
-			AfxDetourPtr(&(vtable[33]),New_CRenderContextDx11_SoftwareCommandLists_UnlockDynamicConstantBuffer,(PVOID*)&g_Old_CRenderContextDx11_SoftwareCommandLists_UnlockDynamicConstantBuffer);
-		} else ErrorBox(MkErrStr(__FILE__, __LINE__));
+		if(void ** vtable = (void**)AFXADDR_GET(cs2_rendersystem_CRenderContextDx11_SoftwareCommandLists_vtable)) {
+			AfxDetourPtr(&(vtable[AFXADDR_GET(cs2_rendersystem_CRenderContextDx11_SoftwareCommandLists_LockDynamicConstantBuffer_vtable_idx)]),New_CRenderContextDx11_SoftwareCommandLists_LockDynamicConstantBuffer,(PVOID*)&g_Old_CRenderContextDx11_SoftwareCommandLists_LockDynamicConstantBuffer);
+			AfxDetourPtr(&(vtable[AFXADDR_GET(cs2_rendersystem_CRenderContextDx11_SoftwareCommandLists_UnlockDynamicConstantBuffer_vtable_idx)]),New_CRenderContextDx11_SoftwareCommandLists_UnlockDynamicConstantBuffer,(PVOID*)&g_Old_CRenderContextDx11_SoftwareCommandLists_UnlockDynamicConstantBuffer);
+		}
     }
 
 }
@@ -4018,34 +4021,21 @@ void Hook_SceneSystem(void * hModule) {
                 ErrorBox(MkErrStr(__FILE__, __LINE__));
         }*/
 
-        // Second reference to "WARNING: Trying to create a CRenderContextPtr without a valid context.\n" (fn with 4+1 params)
-        {
-            Afx::BinUtils::MemRange result = FindPatternString(textRange, "40 53 56 57 48 83 ec 20 49 8b 00 49 8b d8 48 8b f9 45 33 c0 48 8b cb 49 8b f1 ff 90 e8 01 00 00");
-            if (!result.IsEmpty()) {
-                g_Old_SceneSystem_CreateRenderContextPtr1 = (SceneSystem_CreateRenderContextPtr1_t)result.Start;	
-                DetourTransactionBegin();
-                DetourUpdateThread(GetCurrentThread());
-                DetourAttach(&(PVOID&)g_Old_SceneSystem_CreateRenderContextPtr1, New_SceneSystem_CreateRenderContextPtr1);
-                if(NO_ERROR != DetourTransactionCommit())
-                    ErrorBox(MkErrStr(__FILE__, __LINE__));
-            }
-            else
+        if (AFXADDR_GET(cs2_scenesystem_CreateRenderContextPtr1)) {
+            g_Old_SceneSystem_CreateRenderContextPtr1 = (SceneSystem_CreateRenderContextPtr1_t)AFXADDR_GET(cs2_scenesystem_CreateRenderContextPtr1);
+            DetourTransactionBegin();
+            DetourUpdateThread(GetCurrentThread());
+            DetourAttach(&(PVOID&)g_Old_SceneSystem_CreateRenderContextPtr1, New_SceneSystem_CreateRenderContextPtr1);
+            if(NO_ERROR != DetourTransactionCommit())
                 ErrorBox(MkErrStr(__FILE__, __LINE__));
         }
 
-        // See FUN_18004aff0 doc/notes_cs2/sc_dump_lists.txt.
-        // First reference to "WARNING: Trying to create a CRenderContextPtr without a valid context.\n" (fn with 3+1 params)
-        {
-            Afx::BinUtils::MemRange result = FindPatternString(textRange, "40 55 53 57 48 8D 6C 24 ?? 48 81 EC ?? ?? ?? ?? 80 65 ?? ?? 33 C0");
-            if (!result.IsEmpty()) {
-                g_Old_SceneSystem_CreateRenderContextPtr2 = (SceneSystem_CreateRenderContextPtr2_t)result.Start;	
-                DetourTransactionBegin();
-                DetourUpdateThread(GetCurrentThread());
-                DetourAttach(&(PVOID&)g_Old_SceneSystem_CreateRenderContextPtr2, New_SceneSystem_CreateRenderContextPtr2);
-                if(NO_ERROR != DetourTransactionCommit())
-                    ErrorBox(MkErrStr(__FILE__, __LINE__));
-            }
-            else
+        if (AFXADDR_GET(cs2_scenesystem_CreateRenderContextPtr2)) {
+            g_Old_SceneSystem_CreateRenderContextPtr2 = (SceneSystem_CreateRenderContextPtr2_t)AFXADDR_GET(cs2_scenesystem_CreateRenderContextPtr2);
+            DetourTransactionBegin();
+            DetourUpdateThread(GetCurrentThread());
+            DetourAttach(&(PVOID&)g_Old_SceneSystem_CreateRenderContextPtr2, New_SceneSystem_CreateRenderContextPtr2);
+            if(NO_ERROR != DetourTransactionCommit())
                 ErrorBox(MkErrStr(__FILE__, __LINE__));
         }
         
@@ -6321,13 +6311,15 @@ void CAfxStreams::RecordStart(bool bPreview)
     m_AutoForceFullReSmoke = false;
     m_CompositeSmoke = false;
 
-
     if(!bPreview) {
-        advancedfx::Message("Starting recording ... \n");
 
 		SOURCESDK::CS2::Cvar_s * handle_host_framerate = SOURCESDK::CS2::g_pCVar->GetCvar(SOURCESDK::CS2::g_pCVar->FindConVar("host_framerate", false).Get());
 
 		float host_framerate = m_OverrideFps ? m_OverrideFpsValue : (handle_host_framerate != nullptr ? handle_host_framerate->m_Value.m_flValue : 0);
+
+		if (MirvFix_QueueRecordStart(host_framerate, [this]() { RecordStart(false); })) return;
+
+		advancedfx::Message("Starting recording ... \n");
 
 		double frameTime;
 		if (1.0 <= host_framerate) {
@@ -6478,6 +6470,7 @@ void AfxHookSourceRs_Engine_OnRecordEnd();
 void CAfxStreams::RecordEnd(bool bPreview)
 {
     if(!bPreview) {
+        MirvFix_OnRecordEnd();
         if(m_Recording)
         {
             AfxHookSourceRs_Engine_OnRecordEnd();
@@ -7015,10 +7008,9 @@ CON_COMMAND(__mirv_debug_scenesystem_rendercontexts, "")
         return;
     }
 
-	    advancedfx::Message(
+    advancedfx::Message(
         "%s 0|1\n"
         "Current value: %i\n"
         , cmd0, g_iRenderContextDebug);
 }
-
 #endif

@@ -68,7 +68,7 @@ constexpr size_t kMaxRecentDeaths = 16;
 constexpr size_t kMaxRecentNativeRewards = 16;
 constexpr size_t kTextMsgParamsOffset = 0x48;
 constexpr size_t kTextMsgDestinationOffset = 0x60;
-constexpr size_t kDemoHudChatSuppressOffset = 0x72;
+constexpr size_t kDemoHudChatSuppressOffset = 0x82;
 // localize.dll's Localize_001 interface. The current CLocalize vtable uses
 // +0x78 for Find(const char *), while +0x88 is FindSafe and returns the input
 // token when no translation exists. Use Find so missing tokens remain null.
@@ -116,10 +116,8 @@ bool ResolveCallTarget(
     uint8_t *& target);
 
 using GetHudMoneyPawn_t = CEntityInstance * (__fastcall *)();
-using MoneyPanelUpdate_t = void (__fastcall *)(void * This);
 
 GetHudMoneyPawn_t g_MoneyOrgGetHudMoneyPawn = nullptr;
-MoneyPanelUpdate_t g_MoneyOrgPanelUpdate = nullptr;
 void * g_MoneyPanelReturnAddresses[2] = {};
 bool g_MoneyHooked = false;
 thread_local bool g_InMoneyPanelUpdate = false;
@@ -155,7 +153,7 @@ CEntityInstance * __fastcall New_GetHudMoneyPawn()
     return nativePawn;
 }
 
-void __fastcall New_MoneyPanelUpdate(void * This)
+void ObserveMoneyPanelUpdate(void * This, MirvPovMoneyUpdate_t update)
 {
     int oldAccount = -1;
     int newAccount = -1;
@@ -171,7 +169,7 @@ void __fastcall New_MoneyPanelUpdate(void * This)
     bool previousInUpdate = g_InMoneyPanelUpdate;
     g_InMoneyPanelUpdate = true;
     __try {
-        g_MoneyOrgPanelUpdate(This);
+        update(This);
     } __finally {
         g_InMoneyPanelUpdate = previousInUpdate;
     }
@@ -284,58 +282,50 @@ void InitializeMoneyHook(HMODULE clientDll)
         return;
     }
 
-    // CCSGOMoneyPanel resolves the active pawn twice before reading the
-    // controller's account service. Redirect those pawn lookups to the POV
-    // pawn so the native account cache and money animation remain intact.
-    const char * moneyPanelUpdatePattern =
-        "40 56 57 48 83 EC 48 48 8B 35 ?? ?? ?? ?? 48 8B F9 "
-        "48 89 74 24 70 48 85 F6 0F 84 ?? ?? ?? ?? 48 89 6C 24 40 "
-        "4C 89 74 24 28 48 89 5C 24 60 E8 ?? ?? ?? ?? 45 33 F6 "
-        "BD FF 7F 00 00";
-    auto updateSequence = Afx::BinUtils::FindPatternString(textRange, moneyPanelUpdatePattern);
-    if(updateSequence.IsEmpty()) {
-        MIRV_POV_DIAGNOSTIC_WARNING("[mirv_pov_killreward] CSGOMoneyPanel update function was not found.\n");
-        return;
-    }
-    auto updateRemaining = Afx::BinUtils::MemRange(updateSequence.Start + 1, textRange.End);
-    if(!Afx::BinUtils::FindPatternString(updateRemaining, moneyPanelUpdatePattern).IsEmpty()) {
-        MIRV_POV_DIAGNOSTIC_WARNING("[mirv_pov_killreward] CSGOMoneyPanel update pattern is not unique.\n");
+    const auto entry = MirvPovHud_FindMoneyUpdate(clientDll);
+    if(entry < textRange.Start || entry >= textRange.End || textRange.End - entry < 0x45) {
+        MIRV_POV_DIAGNOSTIC_WARNING("[mirv_pov_killreward] No unique CSGOMoneyPanel update function was found.\n");
         return;
     }
 
-    uint8_t * update = reinterpret_cast<uint8_t *>(updateSequence.Start);
+    uint8_t * update = reinterpret_cast<uint8_t *>(entry);
     uint8_t * callSites[] = { update + 0x2e, update + 0x40 };
     uint8_t * getterTarget = nullptr;
     for(size_t i = 0; i < _countof(callSites); ++i) {
         uint8_t * target = nullptr;
         if(!ResolveCallTarget(callSites[i], textRange, target)
             || (nullptr != getterTarget && getterTarget != target)) {
-            memset(g_MoneyPanelReturnAddresses, 0, sizeof(g_MoneyPanelReturnAddresses));
             MIRV_POV_DIAGNOSTIC_WARNING("[mirv_pov_killreward] HUD-pawn call set is invalid.\n");
             return;
         }
         getterTarget = target;
-        g_MoneyPanelReturnAddresses[i] = callSites[i] + 5;
     }
 
+    if(!MirvPovHud_EnsureMoneyUpdateHook(clientDll)) {
+        MIRV_POV_DIAGNOSTIC_WARNING("[mirv_pov_killreward] Shared CSGOMoneyPanel update detour failed.\n");
+        return;
+    }
+    if(NO_ERROR != DetourTransactionBegin()) return;
     g_MoneyOrgGetHudMoneyPawn = reinterpret_cast<GetHudMoneyPawn_t>(getterTarget);
-    g_MoneyOrgPanelUpdate = reinterpret_cast<MoneyPanelUpdate_t>(update);
-
-    DetourTransactionBegin();
-    DetourUpdateThread(GetCurrentThread());
-    DetourAttach(&(PVOID &)g_MoneyOrgGetHudMoneyPawn, New_GetHudMoneyPawn);
-    DetourAttach(&(PVOID &)g_MoneyOrgPanelUpdate, New_MoneyPanelUpdate);
+    if(NO_ERROR != DetourUpdateThread(GetCurrentThread())
+        || NO_ERROR != DetourAttach(&(PVOID &)g_MoneyOrgGetHudMoneyPawn, New_GetHudMoneyPawn)) {
+        DetourTransactionAbort();
+        g_MoneyOrgGetHudMoneyPawn = nullptr;
+        MIRV_POV_DIAGNOSTIC_WARNING("[mirv_pov_killreward] HUD-pawn detour failed.\n");
+        return;
+    }
     if(NO_ERROR != DetourTransactionCommit()) {
         g_MoneyOrgGetHudMoneyPawn = nullptr;
-        g_MoneyOrgPanelUpdate = nullptr;
-        memset(g_MoneyPanelReturnAddresses, 0, sizeof(g_MoneyPanelReturnAddresses));
-        MirvPovKillReward_SetMoneyHookAvailable(false);
-        MIRV_POV_DIAGNOSTIC_WARNING("[mirv_pov_killreward] HUD-pawn / account observer detour failed.\n");
+        MIRV_POV_DIAGNOSTIC_WARNING("[mirv_pov_killreward] HUD-pawn detour failed.\n");
         return;
     }
 
+    for(size_t i = 0; i < _countof(callSites); ++i) {
+        g_MoneyPanelReturnAddresses[i] = callSites[i] + 5;
+    }
     g_MoneyHooked = true;
     MirvPovKillReward_SetMoneyHookAvailable(true);
+    MIRV_POV_DIAGNOSTIC_MESSAGE("[mirv_pov_killreward] HUD-pawn / account observer hooks installed.\n");
 }
 
 void ClearPending(const char * reason);
@@ -587,41 +577,41 @@ bool GetWeaponBaseKillReward(const char * weapon, int & reward)
     if(nullptr == weapon || '\0' == weapon[0]) return false;
     if(0 == strncmp(weapon, "weapon_", 7)) weapon += 7;
 
-    if(0 == strncmp(weapon, "knife", 5)
-        || 0 == strcmp(weapon, "bayonet")) {
+    if(nullptr != strstr(weapon, "knife")
+        || nullptr != strstr(weapon, "bayonet")) {
         reward = 1500;
         return true;
     }
 
-    if(0 == strcmp(weapon, "awp")
-        || 0 == strcmp(weapon, "cz75a")) {
+    if(nullptr != strstr(weapon, "awp")
+        || nullptr != strstr(weapon, "cz75a")) {
         reward = 100;
         return true;
     }
 
-    if(0 == strcmp(weapon, "taser")) {
+    if(nullptr != strstr(weapon, "taser")) {
         reward = 0;
         return true;
     }
 
-    if(0 == strcmp(weapon, "nova")
-        || 0 == strcmp(weapon, "mag7")
-        || 0 == strcmp(weapon, "sawedoff")) {
+    if(nullptr != strstr(weapon, "nova")
+        || nullptr != strstr(weapon, "mag7")
+        || nullptr != strstr(weapon, "sawedoff")) {
         reward = 900;
         return true;
     }
 
-    if(0 == strcmp(weapon, "xm1014")) {
+    if(nullptr != strstr(weapon, "xm1014")) {
         reward = 600;
         return true;
     }
 
-    if(0 == strcmp(weapon, "mp9")
-        || 0 == strcmp(weapon, "mac10")
-        || 0 == strcmp(weapon, "mp7")
-        || 0 == strcmp(weapon, "mp5sd")
-        || 0 == strcmp(weapon, "ump45")
-        || 0 == strcmp(weapon, "bizon")) {
+    if(nullptr != strstr(weapon, "mp9")
+        || nullptr != strstr(weapon, "mac10")
+        || nullptr != strstr(weapon, "mp7")
+        || nullptr != strstr(weapon, "mp5sd")
+        || nullptr != strstr(weapon, "ump45")
+        || nullptr != strstr(weapon, "bizon")) {
         reward = 600;
         return true;
     }
@@ -634,7 +624,7 @@ bool GetWeaponBaseKillReward(const char * weapon, int & reward)
         "incgrenade", "decoy"
     };
     for(const char * candidate : defaultAwardWeapons) {
-        if(0 == strcmp(weapon, candidate)) {
+        if(nullptr != strstr(weapon, candidate)) {
             reward = 300;
             return true;
         }
@@ -1154,6 +1144,12 @@ bool UpdateHudChatDemoBypass(bool enabled)
 
 } // namespace
 
+void MirvPovKillReward_UpdateMoneyPanel(void * panel, MirvPovMoneyUpdate_t update)
+{
+    if(g_MoneyHooked) ObserveMoneyPanelUpdate(panel, update);
+    else update(panel);
+}
+
 bool MirvPovKillReward_PushHudChatText(
     const char * text,
     int entityIndex,
@@ -1242,19 +1238,17 @@ void MirvPovKillReward_Initialize(HMODULE clientDll)
                         g_PushHudNotice = reinterpret_cast<PushHudNotice_t>(pushNoticeTarget);
                     }
 
-                    // IDA Pro MCP, client.dll 2026-08-09 (SHA-256 EA2B721E...):
-                    //   target resolved above is sub_18110BCC0 (SayText formatter)
-                    //   the immediately preceding sibling sub_18110BBB0 is used
-                    //   by both TextMsg kill rewards and RadioText.
+                    // client 659940c1: SayText formatter has the shared native
+                    // TextMsg/RadioText formatter immediately before it.
                     //
-                    // sub_18110BBB0:
+                    // Shared formatter:
                     //   call IsPlayingDemo
                     //   jz   format_and_push
                     //   call GetDemoController
-                    //   cmp  byte ptr [rax+72h], 0
+                    //   cmp  byte ptr [rax+82h], 0
                     //   jnz  return
                     //
-                    // Patching only sub_18110BBB0's final jnz preserves the
+                    // Patching only this formatter's final jnz preserves the
                     // game's native localization, player/team/location text and
                     // exact amount without affecting unrelated demo behavior.
                     size_t guardAddress = 0;
@@ -1263,9 +1257,9 @@ void MirvPovKillReward_Initialize(HMODULE clientDll)
                         reinterpret_cast<size_t>(target));
                     if(FindUniquePattern(
                         formatterRange,
-                        "80 78 72 00 0F 85 ?? ?? ?? ??",
+                        "80 B8 82 00 00 00 00 0F 85 ?? ?? ?? ??",
                         guardAddress)) {
-                        uint8_t * patch = reinterpret_cast<uint8_t *>(guardAddress + 4);
+                        uint8_t * patch = reinterpret_cast<uint8_t *>(guardAddress + 7);
                         int32_t relative = 0;
                         memcpy(&relative, patch + 2, sizeof(relative));
                         uint8_t * jumpTarget = patch + 6 + relative;
@@ -1296,18 +1290,24 @@ void MirvPovKillReward_Initialize(HMODULE clientDll)
         // Its repeated-param count / item calls moved to +0xb5/+0xcc.
         // The older broad prologue now matches an unrelated function.
         const char * textMsgHandlerPattern =
-            "48 89 4C 24 08 55 41 55 41 56 48 8D AC 24 90 E9 FF FF "
-            "B8 70 17 00 00 E8 ?? ?? ?? ?? 48 2B E0 48 89 9C 24 68 17 00 00";
+            "48 89 4C 24 08 55 41 55 41 56 48 8D AC 24 30 E8 FF FF "
+            "B8 D0 18 00 00 E8 ?? ?? ?? ?? 48 2B E0 48 89 9C 24 C8 18 00 00";
+        // Resolve the actual getter called by the native suppress check;
+        // adjacent leaf getters are no longer interchangeable in this build.
         const char * getDemoControllerPattern =
-            "48 8D 05 ?? ?? ?? ?? C3 CC CC CC CC CC CC CC CC 48 85 D2";
+            "E8 ?? ?? ?? ?? 80 B8 82 00 00 00 00 0F 85 ?? ?? ?? ?? 48 89 B4 24 30 02 00 00";
 
         size_t textMsgHandlerAddress = 0;
         size_t getDemoControllerAddress = 0;
         uint8_t * countTarget = nullptr;
         uint8_t * atTarget = nullptr;
+        uint8_t * demoControllerTarget = nullptr;
         bool resolved = !textRange.IsEmpty()
             && FindUniquePattern(textRange, textMsgHandlerPattern, textMsgHandlerAddress)
             && FindUniquePattern(textRange, getDemoControllerPattern, getDemoControllerAddress)
+            && ResolveCallTarget(reinterpret_cast<uint8_t *>(getDemoControllerAddress), textRange, demoControllerTarget)
+            && reinterpret_cast<size_t>(demoControllerTarget) + 8 <= textRange.End
+            && !memcmp(demoControllerTarget, "\x48\x8d\x05", 3) && demoControllerTarget[7] == 0xc3
             && ResolveCallTarget(
                 reinterpret_cast<uint8_t *>(textMsgHandlerAddress + 0xb5),
                 textRange,
@@ -1320,7 +1320,7 @@ void MirvPovKillReward_Initialize(HMODULE clientDll)
 
         if(resolved) {
             g_OrgTextMsgHandler = reinterpret_cast<TextMsgHandler_t>(textMsgHandlerAddress);
-            g_GetDemoController = reinterpret_cast<GetDemoController_t>(getDemoControllerAddress);
+            g_GetDemoController = reinterpret_cast<GetDemoController_t>(demoControllerTarget);
             g_RepeatedStringCount = reinterpret_cast<RepeatedStringCount_t>(countTarget);
             g_RepeatedStringAt = reinterpret_cast<RepeatedStringAt_t>(atTarget);
 

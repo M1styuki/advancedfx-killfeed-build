@@ -1,5 +1,59 @@
 # CS2 POV：游戏原生逻辑与修复记录
 
+## 2026-12-08：恢复 Steam Build 27215354 的 POV 购买菜单
+
+- **构建**：CS2 `1.42.0.1`，Steam Build `27215354`。`client.dll` SHA-256 `1891432873aca046f415471bec2415410cba73c44baa9713db42c37f05475373`，image base `0x180000000`，image size `0x2996000`；`engine2.dll` SHA-256 `8db14ab85e412fc481b9f43c9cba503abb991bca006fec69a677c82ba5d31cb1`，image base `0x180000000`。Panorama、SchemaSystem 与 SoundSystem 的 SHA-256 不变。以下为 RVA，分析 VA 为模块基址加 RVA。
+- **原生行为**：购买菜单注册引用 `0xFFFB4` 仍指向未被 detour 的 creator `0xDB3410`，它以 `0x272DC60` 的 UI engine 解析弱引用；原生 Open/Close detour 入口仍为 `0xDB6B80/0xD9FD60`。核对了注册指令、函数边界、原生菜单的 UI engine/促销/class symbol 引用和 schema（`0x15EA/0x17A0/0x179D/0x1D50`）。装备读取和手套预览用的六个 helper 移动：物品定义 `0x11381E0 → 0x11382D0`、copy/equal/clear/is-gloves `0x1186C60/0x11877B0/0x119D300/0x119D3A0 → 0x1186D50/0x11878A0/0x119D3F0/0x119D490`、HUD class symbol interner `0x1786CD0 → 0x1786DC0`。
+- **POV 实现**：`AfxHookSource2/MirvPovBuyMenu.cpp` 更新精确 client hash 门槛及上述 helper，保留 creator 注册引用和 unwind 校验。仍在主 POV 与购买菜单模拟开启、目标活着、录像记录菜单打开、本机无相应面板时自动派发；关闭、切人和 seek 清理不变。上游地址表重构合入时保留 fork 的 Panorama/死亡提示及监听回调，不在原生事件派发后访问事件对象。无新增效果或开关。
+- **验证**：基于安装 DLL，比对旧/新函数反汇编、PE 与 schema；87 个 POV 字面签名均有模块命中，并检查 MVP 调用链、语音地点缓存、杀敌奖励 TextMsg 和 HudMoney 关键调用关系。未启动 CS2/HLAE、安装 DLL 或播放录像，不把静态结果视为游戏内验证。
+
+### 同构建：上游 demo 时钟修复的合并核对
+
+沿用本节 build 和 `engine2.dll` 哈希。`AfxHookSource2/addresses.cpp` 的 `AdvanceTime` 入口签名唯一命中 `0x226560`；其内部 `0x2265DA` 调用未 hook 的 `0x225480`，后者 `0x2255DD` 读取 host framerate（`+0x14C`）。其余三个原生字段候选由函数内的指令位移解析：tick interval `+0x140`、remainder `+0xF0`、mode `+0x160`。
+
+`AfxHookSource2/MirvFix.cpp` 的上游 detour 仅在 demo 暂停且未录像、或首次录制帧时尝试归零时钟余量；还要求 tick interval 匹配、mode 为 `0/3`，且余量有限并落在 `[0, interval)`。它不属于 `mirv_pov`，可用 `mirv_fix demoClock 0|1` 独立控制；上游在 hook 安装成功后默认启用，录制结束会清除等待的录制回调。合并时补上地址缺失报告语句的分号以通过编译。仅做静态与构建检查，未验证录像时钟表现。
+
+## 2026-11-24：恢复 CS2 1.42.0.1 的 POV 购买菜单
+
+- **构建**：本机 Steam Build `26879581`，`StateFlags=4`，目标 Build ID 与已安装一致。`client.dll` SHA-256 `afe9cf1ffd9770831bedb0e6fc51e3f217b77358b8b537539ba1a1cd38502493`，image base `0x180000000`，image size `0x2996000`；`panorama.dll` SHA-256 `5b88e7873c1d860b6bfe06e949557142ac40b0a3c4ffdf990d591d7daa50bef6`。以下地址为 RVA，分析 VA 为模块首选基址加 RVA。
+- **原生行为**：`EventOpenBuyMenu` 注册器在 `0xFFFB4` 通过 `48 8D 05 rel32` 引用 creator `0xDB3410`；该入口的归一化指令与上一版修复后目标 `0xDAC410` 一致。creator 使用 UI engine global `0x272DC60` 的 `+0x108` 槽解析弱引用。creator 仅供 POV 派发事件，不是 detour；菜单的 Open/Close handler 则分别是 `0xDB6B80/0xD9FD60`。Refresh/FullRefresh 为 `0xDB9ED0/0xDB9F70`，Hover/Think 为 `0xDC1220/0xDA80B0`，Purchase/Sell 为 `0xDA8F70/0xDA92B0`。客户模块的输入入口是 `0xDAC6E0`；Panorama `CUIWindowInput` 的 19/22 号槽分别指向 `0x13A610/0x139CF0`，`CUIPanel` 的焦点和快照槽仍处于原索引。
+- **POV 实现**：`AfxHookSource2/MirvPovBuyMenu.cpp` 迁移两个模块的精确哈希、原生 hook 与辅助调用、促销状态 `0x2526F40` 以及不可购买/价格相关 class symbol `0x25C19D0/0x25C19CC`。载入目标装备调用 inventory manager `0x839930`、item definition lookup `0x11381E0` 与默认装备查找 `0x83C4E0`，不读取观看者的装备。预览沿用录制对象的 agent 和手套，手套 copy/equal/clear/is-gloves helper 为 `0x1186C60/0x11877B0/0x119D300/0x119D3A0`。Schema `m_bIsBuyMenuOpen/m_EconGloves/m_bNeedToReApplyGloves/m_nEconGlovesChanged` 仍是 `0x15EA/0x17A0/0x179D/0x1D50`。保留上一版的 creator 注册引用及 unwind 入口双校验，哈希或入口不符则拒绝安装该购买菜单适配。目标存活、录像菜单为打开且本机尚无菜单时才自动派发；开关、切人及 seek 清理策略不变，无新增效果。
+- **验证边界**：静态核对了 87 个 POV 字面签名的模块命中情况，以及 MVP 六条调用关系、语音地点更新的缓存指令与调用、击杀奖励 TextMsg 的重复参数调用。HudMoney `0xECCA30` 的两处 getter 调用仍指向同一入口 `0xC77410`，购买区三段判定及 `+0x28` 缓存比较和写回未变。购买菜单迁移依据为 PE 函数边界、归一化反汇编、原生调用关系、schema 与 Panorama RTTI。Release x64 `AfxHookSource2` 构建和 `git diff --check` 通过。此次未运行 CS2/HLAE、未安装 DLL，也未播放录像；上述静态检查不代表其他效果已通过实机回归。
+
+## 2026-11-23：修复 POV 自动打开购买菜单时的崩溃
+
+- **发布说明**：修复 POV 自动打开购买菜单时的崩溃（CS2 `1.42.0.0`，Steam Build `26798866`）。
+- **构建**：`client.dll` SHA-256 `07103341bc9e0ae2c596b2929075c5094cb397d7e370ea00986c720ed72414e1`，image base `0x180000000`，CodeView `419b8bb8-78e2-4868-8a21-181abc984349/61`。以下均为 RVA，analysis VA = base + RVA。
+- **原生行为**：`EventOpenBuyMenu` 注册器 `0xFE3B0` 引用名字 `0x1CAD0D8`、事件 symbol `0x2236614`，并通过 `0xFE3E4` 的 `48 8D 05 rel32` 注册 creator `0xDAC410`（VA `0x180DAC410`）。creator 写入同一 symbol，使用 UI engine global `0x2726C60` 的 vtable `+0x108` 解析 panel 弱引用。注册器和 creator 都不是 detour，creator 仅由 POV 调用以构造原生事件。
+- **POV 行为**：当主 POV 和购买菜单模拟开启、目标存活且录像记录菜单打开、本机面板尚未建立时，`MirvPovBuyMenu_Update` 派发打开事件。旧目标 `0xDAADC0` 落在另一函数内，从指令中间执行，三份转储均在 `0xDAADC2` 读 `0x108` 崩溃。现改用真实入口 `0xDAC410`；保留原 hash/schema 门槛，安装前额外检查注册器 LEA 目标和 Windows unwind 函数入口一致，不符则只拒绝购买菜单模拟。`mirv_pov_buymenu 0|1`（默认关闭）、现有独立 feature 开关及 seek/切人/关闭时的清理不变。
+- **验证**：三份转储、旧 hook 的调用点和同版游戏 PE 一致；用户已复现旧版崩溃。Release x64 构建和静态入口检查通过。安装修复后，本机 `inferno_test.dem` 日志确认 `d875231e-dirty` 加载、购买菜单自动打开并关闭，随后正常退出；原始 `5.dem` 同位置和开关矩阵未复测。
+
+## 2026-11-23：HudMoney 更新 hook 与击杀奖励
+
+- 验证基准为本机 Steam build `26798866`，`client.dll` SHA-256 `07103341bc9e0ae2c596b2929075c5094cb397d7e370ea00986c720ed72414e1`，image base `0x180000000`。以下均为该版 RVA，analysis VA = base + RVA。日志中的 HLAE Git 为 `ffc4d7ae`；日志未记录对方机器的 client 哈希。
+- **游戏原生**：`CCSGOMoneyPanel` 更新 `0xEC7550` 内的 `0xEC757E`、`0xEC7590` 都调用 HUD pawn getter `0xC72780`；原生先读取并更新面板余额及控制器缓存（`+0x20/+0x24`），再从 `0xEC77DD` 检查允许购买、时间未到和处于可购买区域，分别调用 `0x754D80`、`0x764810`、`0x8D5120`。购买图标只在结果与 `+0x28` 缓存不同时触发原生 class 更新并写回缓存。这三个 predicate 仍为未 hook 的原生 helper。
+- **故障与 POV 实现**：`MirvPov_Enable` 先安装 HUD 的 detour，再初始化 killreward。两组原入口签名在未修改的 `.text` 中都唯一命中 `0xEC7550`，但前者安装后覆盖后者要匹配的 prologue。`MirvPovHud.cpp` 现在唯一定位并在安装前缓存入口，只装一个 updater detour；`MirvPovKillReward.cpp` 用同一入口检查两个 `E8` 的目标相同，再单独 hook getter。共享回调在原生更新前后采样余额，原生更新只调用一次，返回后 HUD 再同步当前面板购买区 class/cache。买区仍独立校验原生购买链、unwind 边界、RTTI 和缓存指令；两个功能的开关、禁用时的透传和既有清理不变。
+- **证据**：对真实 PE 验证入口唯一、两个 getter call、购买链同属该函数及 `+0x28` 比较/存储字节；在副本中用五字节跳转覆盖入口后，原签名不再命中，内部 getter call 和购买链仍可定位。未据此宣称已在游戏复验录像或 HUD 效果。
+
+## 2026-10-29：购买菜单、拾取提示与雷达 C4 新版适配
+
+- 模块身份：client `08a741030c1e569d8b854c5886a87fcafc21d0d0e2f05dfd380e8a351171501d`；Panorama `f98c04a7a3cfb1a8a40a6d6bf3bdcc376d6c9fda0d4861354a0383a3cfd9a39e`，image base 均为 `0x180000000`。以下为 RVA，analysis VA = base + RVA。canonical client IDB 已保存、finalize 成功；旧版本记录继续保留。
+- 游戏原逻辑：`EventOpenBuyMenu` 字符串 `0x1CB9F68`、注册器 `0xFE6A0`、symbol `0x22457C8` 共同确认 creator `0xDB5050`，其 UI engine slot 为 `0x2738140`。原生菜单函数和 helper 全映射见 `port-verification.json`，共 30 个入口；4 个全局量还包括 promoted item `0x2532040`、cant-afford/cant-buy symbols `0x25CCA04/0x25CCA08`，均由对应原生指令 RIP 引用迁移确认。getter `0x83AE10/0x96C000` 由多个已匹配调用者确认，未依据短字节串全局首个命中猜测。原生 hover armor 字段及 preview wearable cache 变化已与迁移函数语义比对区分。
+- POV 购买菜单：`MirvPovBuyMenu.cpp` 更新完整函数/全局/creator 集及 exact hash gates、image extent `0x29A2000`，保留 schema 和 Panorama vtable 防护。Open/Close/Refresh/Model 等仍为 hook；inventory、item/model/event creator 等仍为未 hook 的原生 helper，适配未改变原有数据隔离/调用顺序。Panorama 的 16 个依赖槽位和归一化指令不变，不迁移为臆测地址。
+- 游戏拾取原逻辑与 POV：原生 caller `0xEB271D -> 0xEB7270`，新 caller 的局部 hint 状态为 `[rbp+0x140/0x141]`。`MirvPovPickupPrompt.cpp` 改为唯一匹配新上下文并保留目标等于 active-builder 的验证。仍只 patch 两处已有调用点，继续调用原生构造 helper，安装失败回滚和清理流程不变。
+- 游戏雷达原逻辑：package updater `0xECA420` 的 `0xECA48C` 读 flags `[rdi+0x17606]`，`0xECA615` 读 carrier `[rdi+0x1760C]`，`0xECA608` 检查 panel holder `[rdi+0x2A0]`；旧 flags/carrier 为 `0x17808/0x17810`。补充字段级反汇编发现此前签名/调用关系检查未覆盖的布局变动；不能把初步雷达签名通过当作字段通过。POV 在原生更新后按既有 flags 位与阵营决定 CT 红 C4/T 颜色，`MirvPovRadar.cpp` 修正字段，并在初始化时对 flags/carrier 的原生位移作防护，不符则拒绝该 backend。
+- 控制与状态：沿用正常 Release 的 `mirv_pov_debug_feature buymenu|buymenu_gloves|buymenu_input_passthrough|pickupprompt|radar <0|1>`，没有新增效果或改默认值、作用域、关闭/恢复状态清理；控制仍受主 POV 开关约束。关闭、开启、重开和主开关交互未作本次运行验证，不能由静态构建声称通过。
+- 验证：`diagnostics/pov-update-20261029/verify_port.py` 51 项通过，`contracts.py` 18 项通过；Release x64 构建及 `git diff --check` 通过。已确认 CS2 未运行，备份后安装到 `D:/Edu/Python/CS_AutoHighlight/tools/hlae/x64/AfxHookSource2.dll`，备份后缀 `.backup-20261029-153108`；构建/安装 SHA-256 均为 `2E23A9D6E0E625F6C3A14560E1E9B84504D9E4AE026D60984F58469647369F6E`。证据含 `port-probe.json`、`port-verification.json`、`semantic-deltas.json`、`build-release.log`、`installation.json`；未启动/关闭/重启 CS2/HLAE，未进行 demo/画面验证。
+
+## 2026-10-29：新版模块兼容性审计（待适配）
+
+- 当前本机 client SHA-256：`08a741030c1e569d8b854c5886a87fcafc21d0d0e2f05dfd380e8a351171501d`，image base `0x180000000`。本节地址均为 RVA，analysis VA = base + RVA。比较基准为生产 BuyMenu 支持的 `659940c1db362ed981d1df10637cec8c2a3d99409b77fc3b73e435e4649e36b0`；差异可能早于今天，不将旧版本地址续认作新版本已验证地址。
+- 游戏原逻辑：原生拾取 HUD caller 候选函数 `0xEB2670` 在 `0xEB271D` 调用当前签名唯一定位的 active hint builder `0xEB7270`，随后使用 `[rsp+0x4C]`、`[rsp+0x40]` 和 `[rbp+0x140/0x141]`；旧 caller pattern 的栈/局部偏移和指令序列已不符。此处为静态调用证据，未重新建立完整 helper 语义/事件顺序。
+- POV 实现：`MirvPovPickupPrompt.cpp:281-289` 的 caller 签名零命中，初始化在安装两处 call patch 前返回。上述 native builder 是原生播放/构造 helper，审计未新增 hook。`MirvPovBuyMenu.cpp:766` 的旧 hash gate 拒绝新版，因此整组购买菜单模拟不可用；固定函数、全局量、Panorama 输入合同必须完成迁移后才能更新 hash gate。已定位的函数候选例：Open `0xDB7E90 -> 0xDBA420`、Close `0xDA1100 -> 0xDA35C0`、model `0xDC0D40 -> 0xDC32D0`，尚非完整适配。
+- 独立核验：136 个生产 cpp 字节串、其中 87 个 POV 字面量跨 13 个安装模块扫描，POV 仅拾取 caller 无匹配；扫描包括重复验证字面量，并不等于 87 个 hook。18 项补充静态合同通过，覆盖 flash predicate、HealthAmmo observer、Radar helper、SoundCircle getter/SOS、Voice 缓存与 formatter、MVP 调用链、DeathCam 和 Panorama setter。DeathCam 短 call pattern 虽有全局多匹配，其真实局部范围内 `0xD0F6C3 -> 0xC7CB80` 与唯一完整 selector 一致，不能误判失败；Panorama setter 的两个候选都调用 `0x1945C0`。
+- schema 候选：护甲 `0x1EC8 -> 0x1ED0`、爆头死亡标记 `0x1EC5 -> 0x1ECD`，当前实现动态枚举，不需据此硬编码新偏移。Panorama 当前 SHA-256 为 `f98c04a7a3cfb1a8a40a6d6bf3bdcc376d6c9fda0d4861354a0383a3cfd9a39e`，其余模块全 hash 见报告。
+- 证据：`diagnostics/pov-update-20261029/{README.md,audit.py,audit.json,contracts.py,contracts.json}`；canonical DLL/manifest 在 `diagnostics/ida/client/08a741030c1e569d/`。本次只审计、未修改功能源码，未验证全部固定 ABI/vtable/BuyMenu 全局量；未启动或重启 CS2/HLAE、未构建安装或播放 demo。没有新增效果/debug 控制，现有状态清理未改；静态命中不代表运行/画面验证。
+
 此文档是持续维护的逆向记录。每次调查按 **DLL 版本 → 功能** 增补，分别记录游戏原生行为、POV 实现、开关、证据及验证边界。地址只对对应哈希有效；更新游戏后必须重新定位，不能把历史地址当作新版本结论。
 
 ## 记录模板
@@ -768,3 +822,560 @@ POV 行为：继续尊重原生音乐总音量，不自动将其改成1，也不
 - Flash view calls at RVAs `0x11cd70b` and `0x11e37f7` select the same native predicate at `0xcdedc0`. MirvPovHud retargets its per-view marker while retaining the predicate identity check and POV feature gate. The native fade render path stays in control of the effect.
 - Buy-menu and MVP native compatibility is sourced from [WangChuDi 078ab89](https://github.com/WangChuDi/advancedfx/commit/078ab89d96a106fbd8ace449b1b77b4aa06009b1) and [5f9947c](https://github.com/WangChuDi/advancedfx/commit/5f9947c6a). Retains the source fork's exact-image and schema checks. The new recording pipeline uses the same engine-owned scene records for weather, with no local record copy or runtime array traversal in the wet-material hook.
 - Static checks prove the listed matches and call targets on this image. Game/demo playback and the visual results of weather and recording remain unverified.
+
+## 2026-10-09：CS2 新构建的 POV DLL 同步
+
+### 构建身份与证据
+
+重新发现并复制本机 Steam 安装文件，未以历史地址代替新版验证。以下模块 image base 均为 `0x180000000`；本节地址为 RVA，analysis VA = base + RVA。
+
+| 模块 | SHA-256 |
+| --- | --- |
+| client.dll | `44af2aa0d2c64f90d273444cb393b8b679094f0b02136dbdb89d4ec82a560008` |
+| panorama.dll | `4b3eb751f78bcbea82b146dcc5e2668d8fa19263c82dd35321441feb2be43c24` |
+| engine2.dll | `4b8fe29ecdef4f492a602d9013cbfe5226561c9c0ba4361ce82e6f46d4f9bc04` |
+| schemasystem.dll | `f362c13aada09ee03c402e3a0de2b66bdebfe57bbb15d23c437971b21f32b6e8` |
+| soundsystem.dll | `4517ee246256f9720ad2a2c0c5d0d7b231c3207e8644753efefef363e7105155` |
+
+client image size `0x2994000`；独立输入、manifest 和基线报告在 `diagnostics/client-dll-analysis/44af2aa0d2c64f90/`。IDA baseline 识别 106837 functions / 66311 strings，warmup 确认 auto-analysis 和 Hex-Rays ready。open 前台请求300秒超时，但 worker 已完成，后续复用同一 session；没有重新启动重复分析。定向反编译 EventOpenBuyMenu 注册器/creator、default loadout 和 model；其余通过 PE/unwind/Capstone 及独立只读核验。此范围不代表全模块手工语义分析。
+
+### 游戏原生逻辑与迁移
+
+原生 BuyMenu open → refresh/full refresh → think/select/model → close 顺序保持，menu 字段、preview 2284/2288/2296 与160-byte records、控制器 inventory `0x820`、pawn services `0x12F0/0x12F8` 和 buy bit `0x15EA` 均有新版依据。schema descriptors 分别为 `0x2217840/0x21EC1F0/0x21EC210/0x2230FD0`；运行期继续按类限定查询。
+
+原生库存管理器的本地库存成员从 `+0x52900` 变为 `+0x528D0`，loadout/hover/model 指令除该成员及重定位外保持。default loadout helper 仍校验 slot<=57、team<=3，58 slots、1456-byte stride，但对象中的表起点从 `+0x180` 变为 `+0x150`。POV 调用新版 helper，不自行索引这些管理器字段。稀疏服务器56-byte loadout records 的 `+48/+50/+52` 及 inventory `+0x88/+0x90` 保持。
+
+`EventOpenBuyMenu` 注册器 `0xFE450` 引用字符串 `0x1CAF400`、symbol `0x223962C`、creator **`0xDAFBF0`**。creator 分配32 bytes、写同一symbol、从 UI engine global `0x272ABC0` 调用 slot33 取得 weak handle。creator 未 hook，仅由 POV Dispatch 调用；注册器也未 hook。身份由注册字符串与symbol交叉核验，不用同形函数直接迁移。
+
+| 用途 | 新 RVA | 接入 |
+| --- | --- | --- |
+| open / close | `0xDB4FC0 / 0xD9E230` | detour |
+| refresh / full refresh | `0xDB8310 / 0xDB83B0` | detour |
+| hover / think | `0xDBF660 / 0xDA6580` | detour；hover名称不代表真实mouseover |
+| local pawn / controller | `0x969A30 / 0x9699F0` | scope内detour |
+| loadout / hover loadout | `0x903280 / 0x9031E0` | scope内detour |
+| buy bit / purchase / sell | `0xC94090 / 0xDA7490 / 0xDA77D0` | detour |
+| model / select / SetPlayerModel | `0xDBDE70 / 0xDB4860 / 0xE5BEA0` | detour |
+| symbol / item lookup / pawn model | `0x177FAA0 / 0x1130860 / 0x21C550` | helper，仅调用 |
+| inventory manager / default loadout | `0x838DD0 / 0x83B980` | helper，仅调用 |
+| acquire / owned weapon | `0x8BFE20 / 0x8FE210` | 状态诊断helper，仅调用 |
+| UI engine / cant-afford / cant-buy / promoted ref | `0x272ABC0 / 0x25BF4D4 / 0x25BF4D8 / 0x2524BB0` | 原生globals，经RIP引用核验 |
+
+`MirvPovBuyMenu.cpp:21` 更新完整hash、image范围、上述detour/helper/globals；未知版本仍拒绝安装，不放宽门禁。Panorama诊断更新完整hash及 CUIPanel slots100/103/115/117 的 getters 为 `0x111AD0/0x111A90/0x112860/0x111970`，四者指令/布局与旧版一致，实际vtable RVA `0x4CCFF8`。这些仅是诊断读回依据，不 hook；style/body/default布局修正策略没有改变。
+
+### 其他 POV 关键契约
+
+- 闪光 compact/per-view calls `0x11C3DDB/0x11DA825` 均到 predicate `0xCE19A0`；玩家语音入口 `0xB45A80` 仍读 has-bits `+0x40` 与entity `+0x6C`，内部slot数组地址迁移由原生函数处理。保留现有动态签名。
+- 拾取 active builder `0xEAFC70`，caller `0xEAB27A` 目标一致。pickup updater `0xC9E300` 的 pawn 内部成员由 `+0x36E8` 移到 `+0x36F8`，插件只调用原函数，不直接读写该成员。
+- SoundCircle producer/queue calls `0xEAE005/0xEBAD55` 到 `0xC7B070`，position call `0xED03C9` 到另一getter `0xC7B720`。声音入口 `0x3D0370 +0xEC` 到 `0x3AE8B0`，后者 `+0xB8` 的SoundSystem load及固定尾字节保持。
+- TeamHealth builder/presentation `0xEB61D0/0xEC9310` 的4处pawn、2处slot、5处visibility、3处observer目标各组一致；publish点 `0xEC9639` 与member hash保持。
+- MVP listener `0xCEA0C3`、player getter `0xC7B720`、mute call `0xEC4348` 的目标关系保持；playback `0xCEA835` 到 music `0x76C9F0`，gate/submit仍为其 `+0x60/+0x306`。死亡 updater `0xD0C9A0` 到 selector `0xC7A4A0`，selector和DeathPanel animation `0xE88036` 都经 `0x969A30` 共享getter。无额外detour或播放路径。
+- entity add/remove slots15/16 为 `0x9F6E40/0x9F78C0`；client FrameStageNotify slot36 `0xB6C780`；engine IsPlayingDemo/GetDemoFile slots42/69 为 `0x760C0/0x763B0`。相关类型/eye/class/style槽位保留当前源码用法，未发现必须整体平移的依据。
+
+### 控制、验证和边界
+
+无新增效果或控制。保留所有既有Release feature默认值与生效/清理关系，尤其 `buymenu`、`buymenu_promo_hide`、`buymenu_layout` 及默认关闭的 `mirv_pov_buymenu`。关闭/seek/换图/目标切换仍关闭菜单、恢复样式、清理句柄；真实purchase/sell/buy bit隔离及共享getter caller传递保持。未重新验证server端闪光/HE阈值，不将历史server结论当成本轮新build实测。
+
+证据目录 `diagnostics/pov-update-20261009/`：pattern-audit、function-comparison、mappings、buy-references、native-evidence、static-audit及脚本。82条POV签名均命中；其中77条client唯一匹配可比较，19组BuyMenu函数在去重定位后相同，另核验leaf/三个库存成员变化/default table变化及事件身份；51个schema字段名找到descriptor候选。候选不替代运行时类限定schema查询，签名命中不代表所有ABI已验证。
+
+Release x64完整依赖构建成功。首轮只构建DLL遗漏新增scale shader；补齐依赖后NuGet临时缓存沙箱权限不足，提升构建权限后成功，保留两次失败日志。审计修正旧Capstone normalization对16-bit RIP memory operand误把disp32当disp16的问题，不修改游戏代码。未启动、关闭或重启CS2/HLAE；未运行demo、音视频/off-on/re-enable矩阵。构建及静态核验不等于实际加载/游戏呈现通过。本次未提交或推送，保留工作区已有调查改动。
+
+部署：确认CS2未运行、已运行的HLAE启动器未加载目标DLL后，安装到 `D:\Edu\Python\CS_AutoHighlight\tools\hlae\x64\AfxHookSource2.dll`。原DLL备份为同目录 `.backup-20261009-123603-client-update`，旧SHA-256 `14F4A703B255CF485C605FFDF3C804B77208795A5A6C1AE9BCC425B68C78D343`；构建/安装SHA-256均为 `A4FB7DF208162DDE8AD75E7F23E51E598171A225E51CC4F503BE5BF469DDFA95`。`installation.json`记录部署值，`git diff --check`通过。IDA save前台请求也在300秒超时，但新 `client.i64` 已实际落盘（620425819 bytes），后续finalize完成；只关闭本轮分析worker，不操作游戏进程。
+
+## 2026-10-11：离开购买区后购物车图标常驻
+
+### 当前构建与原生行为
+
+同步器 dry-run 再次计算安装 client.dll 的完整 SHA-256 为 `44af2aa0d2c64f90d273444cb393b8b679094f0b02136dbdb89d4ec82a560008`，与10月9日库一致，复用已有 `client.i64`。image base `0x180000000`、image size `0x2994000`；下列地址为本构建 RVA，analysis VA = base + RVA，不沿用其他构建地址作为当前证据。当前安装 `pak01_dir.vpk` 中定向提取的 hud.xml/hudmoney.xml/hudmoney.css 保存到 `diagnostics/buyzone-20261011/assets/`；HUD 左下角实例 id 为 `HudMoney`，购物车图片 class 为 `money-text-buy-icon`，CSS 在祖先含 `money__in-buy-zone` 时将 opacity 从0改为1。
+
+IDA 确认 `CCSGOMoneyPanel` 构造器 `0xEA73C0`、vtable `0x1CD52D0`，UI panel 在 client+8；构造器注册 class symbol `0x223CA0A` 并初始化 client+`0x28` 为0。原生更新 `0xEC7410` 先取控制器/账户并更新余额，再由控制器解析 pawn、检查其原生 virtual slot343；购买状态链从 `0xEC769D` 开始：GameRules slot `0x255BE80`，call `0xEC76A4 -> 0x7595B0`（购买开启）、`0xEC76B0 -> 0x7690A0`（购买时间已过）、`0xEC76C3 -> 0x8D7F40`（区域，第二参数0）。三个 predicate 本轮仍为未 hook 的原生 helper，仅调用。区域 helper 读取 pawn+`0x15E0`，并允许 `mp_buy_anywhere=1` 或等于 pawn 队伍时返回true；不把“在实体买区外”直接等同于任何模式都不可购买。GameRules购买状态和时间门槛保持原函数。
+
+原生 `0xEC76D2` 比较缓存 client+`0x28`；**仅状态改变时**，经 panel vtable slot160 / +`0x500` 写 class（call `0xEC76E9`），随后 `0xEC76EF` 写回缓存。原生 Panorama listener `0xEAC680` 在面板可见时调用此更新函数（call `0xEAC72A`）。更新函数是本次新增的 detour；上述三个判断 helper、构造器和 listener 均没有新增 detour。
+
+### POV 修复与控制
+
+用户明确反馈是走出购买区就常驻。源码的确定缺口：旧 `MirvPovHud_RefreshBuyZoneIcon` 只改 Panorama class，不同步原生 client 缓存；并且只在 FRAME_RENDER_PASS 之后更新，没有覆盖后续原生 Panorama 更新。存在“POV先清除，原生随后按观战者重新添加”的覆盖窗口；该先后顺序在回归模拟中复现，实际用户回放的调用时间尚未采样，不能称为已经实机证明的唯一根因。
+
+`MirvPovHud.cpp` 通过唯一更新入口签名、现有唯一购买判断链、`RtlLookupFunctionEntry` 的同一函数边界、完整 cache compare/store 指令及 RTTI vtable 联合验证后安装 `New_MoneyUpdate`，不硬编码本构建 RVA。每次原生更新先完整执行，再仅对 HUD 当前 money panel按当前 POV pawn重算class并同步 client+`0x28`；其他 money实例保持原样。每帧重应用也同步该缓存。client 由当前 panel 的 slot8重新取得，校验RTTI类型和client+8反向关联，不保留跨seek/换图的对象指针。没有找到有效目标时清除；主POV关闭和level init显式清理class/cache，后续原生更新可重新建立正常状态。入口/布局校验失败时不写未知client缓存。
+
+新增独立普通Release控制 `mirv_pov_debug_feature buyzone 0|1`，默认1、即时生效、受主POV和hud控制。0只清除购物车class/cache，不关闭其他HUD效果；1立即按当前目标重算，设置在主POV启停间保留。沿用共享feature registry，不依赖诊断宏。区域判定继续尊重原生 `mp_buy_anywhere`，没有修改ConVar、网络字段、地图或购买逻辑。
+
+### 验证与限制
+
+当前IDB中入口及购买链签名均唯一匹配，cache+`0x28`和panel+8布局经反编译/反汇编核实；证据 `diagnostics/buyzone-20261011/native-evidence.json`。从生产源码抽取client校验、class/cache setter、refresh和native wrapper的C++回归通过21项断言：入区/出区、晚到的原生状态覆盖、buyzone off/on/re-enable、目标为空、清理后主POV恢复原生状态、hud关闭透传、其他panel透传、setter失败不写cache、无效client类型拒绝。模拟不等于游戏显示验证。Release x64构建通过；沙箱内NuGet配置读取受限，提升构建权限后成功，没有修改用户NuGet或系统环境。未启动、关闭或重启CS2/HLAE，实际demo走出买区的图标、原生callback命中和加载模块仍待用户回放验证。
+
+专项PE静态断言 `static-audit.json` 通过。原生函数使用CHAININFO分段展开记录，覆盖购买链的段从 `0xEC768A` 开始，经链 `0xEC742F -> 0xEC7410` 回到入口；初版直接比较段入口会拒绝安装，最终校验有界跟踪CHAININFO并核对各记录位于本模块映像内。当前目录VPK SHA-256为 `48018be3f8da306ce9b48bf746bce08ceff19fe4dff15c9d5e2e53b3c3e9bbad`，只标识目录包，不代表全部分卷。
+
+部署前再次确认CS2未运行、HLAE未加载目标DLL，原子替换 `D:\Edu\Python\CS_AutoHighlight\tools\hlae\x64\AfxHookSource2.dll`；备份 `.backup-20261011-132935-buyzone` SHA-256为 `5511B587C075547AD358EECD8D9286445DDAB00F108BB0BACA1D8C0B328887E0`，最终构建/安装SHA-256均为 `003B4268991E1DBF1544FBE7129E4F217010FCB3AD0B2836BFE3BEA06C26E529`。安装记录在 `diagnostics/buyzone-20261011/installation.json`；没有启动或重启游戏。按用户后续要求，提交范围仅包含购物车修复、独立控制及对应文档；原有队友武器声音调查保留为未提交改动。
+
+## 2026-10-12：回合结束顶部头像伤害统计
+
+### 构建身份与原生逻辑
+
+同步器 dry-run 核验安装 client.dll SHA-256 仍为 `44af2aa0d2c64f90d273444cb393b8b679094f0b02136dbdb89d4ec82a560008`；复用该完整哈希的 `client.i64`，image base 为 `0x180000000`。以下 RVA 的 analysis VA = base + RVA，只对本构建有效。本轮从当前安装 VPK 重新提取 hudteamcounter XML/CSS/TS，保存在 `diagnostics/round-damage-20261012/assets/`，资源哈希见 manifest.json，未修改游戏资源。
+
+- 默认开启的 `sv_dev_damage_use_netvars` 决定数据路径（注册器 RVA `0xB46A0`，reference data 槽 `0x252C608`，bool 为对象 +0x58）。网络路径使用 **CCSPlayerController_DamageServices**，不是 ActionTrackingServices 的累计伤害。
+- `OnDamageListUpdate` 回调 `0x90F9D0` 比较 services+0x40 的更新序号，更新后仅在 GameRules 存在且 round win reason 非零时调用 TeamCounter reporter `0xEB8B10`。服务 schema 字段为 `m_nSendUpdate=0x40`、`m_DamageList=0x48`；controller 的 `m_pDamageServices=0x830`。静态 descriptors 为 `0x221A4B0/0x221A4D0/0x2217880`，运行期仍按类限定查询。
+- Reporter 在 call `0xEB8B3F` / return `0xEB8B44` 取得真实本地 controller（getter `0x9699F0`），要求其为 T/CT。观战者不能提供当前观看玩家的数据，且仅依赖网络回调不能补齐启用 POV、切换目标或 demo seek 后的显示。这是源码/原生控制流的确定缺口，尚未采样用户原失败时的实际分支。
+- Reporter 首先调用属性清理 `0xEBD8E0`，然后遍历 damage services 的 count+0x48、data+0x50；`CDamageRecord` stride 为120字节。记录 attacker/victim 的完整 entity handles 为 +0x38/+0x3C，通过 helpers `0x903D00/0x903D60` 校验序列号并解析；按当前 controller 选择 given/taken，匹配顶部20个 avatar rows（TeamCounter+0xF0，stride0xE0，client panel+0x10）。
+- `0xEC9000` 负责将记录发布为 avatar 属性 `health_removed`/`num_hits` 或 `return_health_removed`/`return_num_hits`，并选择原生 default/headshot/blast/burn/slash/shock killtype。Reporter 写 order_index，再经 UI engine slots33/47 派发 `RevealPostRoundDamageReportPanel`。本轮没有手写伤害累加、100点截断、命中计数或图标映射。
+- 当前原生 TS 从 avatar 读取这四个属性，写入 `PostRoundDamageReport` 的 dialog variables、given/taken/friendlyfire 与 won/lost class；仅任一 damage>0 时按 `order_index*0.1s` 延迟加入 `show-prdr`。原生 CSS 保留绿色 given、红色 taken，以及图标与布局。
+- 旧消息路径 `0xED3F30 -> 0xEC5800` 在 netvars=false 时处理 PostRoundDamageReport，保持原样；本轮只实现当前默认网络记录路径，未伪造缺失记录。某 demo 没有目标玩家的网络 DamageList 或使用旧消息路径时，不能承诺恢复本图统计。
+
+### POV 实现、接入与控制
+
+`MirvPovHud.cpp` 新增 reporter 与 controller getter 两个 detour。Reporter 在主 POV、hud、round_damage 开启、有效 demo、回合结束且非新回合冻结期、有效当前 T/CT controller 和已校验 DamageList 时，保存完整 controller handle 到线程局部作用域，仍完整执行原生 reporter；getter 仅对 slot0、上述唯一返回地址、当前 handle 完全一致时替换 controller。其它调用与 inactive reporter 透传，`__finally` 恢复上下文，兼容嵌套和异常。`MirvPovBuyMenu.cpp::GetController` 透传分支补齐共享 return-address Push/Pop/SEH 恢复，防止 getter detour 链丢掉外层原生 caller；购买菜单自身 scope 不变。
+
+Reporter入口由唯一完整签名定位，并检查实际 services load、vector count/data、record stride、row起点/stride/20项上限等指令；另验证 getter E8 目标处于本模块 text、TeamCounter RTTI 和现有 FindHudElement 签名。运行期 schema 不符合上述布局时不接管。入口字节和签名见源码及 static-audit.json；本轮修正了初版两项相对偏移，在当前 PE 上重新断言通过后才用于最终构建。
+
+每个 render pass 完成后，重新查询注册 HUD 并校验其 RTTI，不缓存跨图/seek 的裸对象。比较完整 controller handle、更新序号、记录指纹及20行slot/panel identity，变化时才调用 reporter；稳定帧不重发 Reveal 动画。反向 demo tick 强制重建；前向大间隔不当作生命周期终止。记录 count 必须在0..256、有记录时指针非空；这是 POV 的防御边界，不声称原生限制为256。
+
+新独立普通 Release 控制为 `mirv_pov_debug_feature round_damage 0|1`，默认1，即时影响下一次 callback/render pass；关闭命令立即清理本功能拥有的 `show-prdr`，其它HUD/受击/音效独立。重新开启或重开主POV使用当前网络快照恢复，不依赖从回合开头重新累计。feature 配置跨主POV启停及换图保留，不写用户配置。无有效目标、新回合冻结/实战阶段、断开、主POV关闭和关卡初始化会清理；清理只作用于 `afx-pov-round-damage` 标记的行。
+
+原生 JS 已排队的0.1秒逐行 Reveal 没有取消接口，也没有卡顿下的硬执行期限。最终实现取消初版2.2秒清理超时：关闭后将自有 `PostRoundDamageReport` 的 visibility 置为 collapse，保留所有权至重新启用或 demo/关卡结束，迟到 callback 即使加入 show-prdr 也不能穿过该可见性屏障。恢复时调用既有已核验的 CPanelStyle slot151 单属性清理，只清除本功能 visibility 覆盖并恢复原生 CSS（包括底部布局的 collapse 条件），不强制 visible。该清理也在主POV/framestage关闭时运行。没有清空真实 DamageList、改网络字段、ConVar或用户账户数据。
+
+### 验证与边界
+
+当前完整 client 哈希、唯一签名、getter call/return、四组布局指令、三个 schema descriptor 和本轮提取 TS 的四个属性/延迟事件断言通过。使用实际生产 reporter/getter/snapshot/update/clear 函数的 C++ mock 回归通过34项断言：稳定帧不重播、数据/序号变化、off/on/re-enable、迟到Reveal清理和不依赖帧/超时的可见性屏障、目标切换/handle重用、反向tick、正向正常推进、回合开始/结束、hud/主POV/无demo/无目标、未知schema、超大vector拒绝、其它caller/slot透传、过期handle拒绝、异常恢复TLS、覆盖释放和inactive reporter透传。模拟不等于游戏面板/网络回调实测。独立只读复核指出初版UI preparation在native入口缺乏异常捕获，现已将新增的panel遍历/写入单独置于 SEH 捕获，失败时不进入POV作用域并回退原 reporter；原 reporter 自身的异常保持原生传播语义，__finally仍恢复TLS。
+
+首轮沙箱构建因读取 NuGet.Config 受限失败；提升构建权限后修正缺失 extern，最终 Release x64 构建成功，34项生产控制流断言、PE专项核验和CRLF-aware `git diff --check`通过。未启动、关闭或重启 CS2/HLAE；尚未进行游戏内截图、音视频、不同模式/分辨率或真实 off/on/seek 矩阵，不将构建与 mock 结果冒充实际显示通过。
+
+部署：再次核验当前client完整hash、确认CS2未运行、HLAE未加载目标文件后，将旧DLL备份至 `D:\Edu\Python\CS_AutoHighlight\tools\hlae\x64\AfxHookSource2.dll.backup-20261012-170917-round-damage`，旧hash为 `003B4268991E1DBF1544FBE7129E4F217010FCB3AD0B2836BFE3BEA06C26E529`。原子替换同目录 `AfxHookSource2.dll` 后，构建/安装hash均为 `F9C2E07C6BB61378D45A241CC6208AC1761F0C880B94ED0582B6FF27D9C1AA69`；见 `diagnostics/round-damage-20261012/installation.json`。首次Replace因PowerShell将空backup参数传为空路径而未执行，目标未改动；使用实际备份路径重试成功并验证原子备份hash。未提交或推送，原有调查文档及分析产物保留在工作区。
+
+### 2026-10-12 后续：自动跟随下 controller getter 递归修复
+
+用户运行后反馈卡死。Windows Application Error 1000 实际记录 17:14:43 和17:15:35 两次 `0xc0000005` 崩溃，fault module 均为上述 F9C2E07C 构建的 AfxHookSource2.dll。使用当时构建的匹配PDB和PE，RVA `0x3630BD` 映射至 BuyMenu `GetController` 的 PushHookReturnAddress 调用，RVA `0x368D0A` 映射至 `New_RoundDamageController` 同一调用；没有可读取的本次dump，不能将具体运行期栈耗尽视为已实证。事件、console、符号映射和反汇编保存在 `diagnostics/round-damage-crash-20261012/`。console最后一次seek到tick58232后结束；检查时CS2已退出、HLAE仍在。
+
+源码缺陷已确认：原生 reporter 作用域设置目标handle后，getter又调用 `GetCurrentPovPlayerController`。默认auto-sync经 `ResolveObservedPlayerController -> ResolveObservedPlayerPawn -> GetRealSplitScreenPlayer(0)` 回到已经hook的native entry；共享return-address与目标handle尚有效，导致同一条件反复成立。先前34项mock将POV解析简化为固定指针，因此遗漏此路径。购买菜单wrapper仅转发并保留上下文，两个崩溃位置与递归路径一致，但运行期异常链尚缺dump核验。
+
+修复保留原生reporter/getter接入和唯一caller限制：在reporter进入前解析当前POV，getter内部仅将已保存完整handle构造为SDK `CEntityHandle`，通过 `GetEntityFromIndex(handle.GetEntryIndex())` 找实体，再检查controller类型和完整handle（含serial）。这三个查询不经过本地controller getter；getter不再重新解析观战目标。失效实体、序列号变化、其他caller/slot和关闭功能均回退原getter；作用域仍用 `__finally` 恢复。没有缓存跨seek/换图的裸controller指针，也没有修改买菜单scope。
+
+原生/live边界：本轮client完整SHA-256再次核验仍为 `44af2aa0d2c64f90d273444cb393b8b679094f0b02136dbdb89d4ec82a560008`，image base `0x180000000`，上述本构建RVA与call/return不变。真正的reporter证据位于 `native-evidence.json` 顶层 `0x180eb8b10`；旧键名 `report` 实际保存 `0xEBD8E0` 属性清理helper，`clear` 保存 `0xEC9000` 逐记录发布helper，不能按键名误认函数。本实现已经完整调用正常对局的原生 `0xEB8B10` reporter、原生 `0xEC9000` 发布和Panorama显示；DamageList数值与命中数来自游戏，不由DLL重新累计或生成。`OnDamageListUpdate(0x90F9D0)` 的原生网络触发保留；DLL只为demo观战替换reporter的本地controller视角，补偿开关/换目标/seek后的重新发布和清理。完全撤掉这一适配时，原生live逻辑仍查询真实本地controller，而不是被观看目标；它也不会因POV开关或目标切换自然重发。缺少目标DamageList的demo仍无法只靠HUD原生函数补出记录。
+
+验证：回归从实际生产round_damage函数和BuyMenu controller wrapper抽取代码，POV解析模拟回到被hook的真实本地getter入口。旧getter确定触发递归深度9的受控异常；修复版最大深度1、50项断言通过，包括原有开关/清理/seek测试、真实getter转发链、完整serial验证、缺失实体/错误类型、嵌套scope恢复以及auto-sync模式下独立和主POV off/on。当前PE唯一签名/布局/schema/资源专项校验通过；Release x64构建成功，SDK原有代码页警告仍存在。未启动、关闭或重启CS2/HLAE，未进行真实面板截图或游戏内数轮回放，不将mock和编译通过视为游戏回归已通过。独立Release控制仍为默认开启的 `mirv_pov_debug_feature round_damage 0|1`，作用范围及清理与上一节一致。
+
+修复版部署：安装前确认CS2未运行，当前仍打开的HLAE未加载目标DLL；原子备份旧F9C2E07C构建至 `AfxHookSource2.dll.backup-20261012-174132-round-damage-recursion-fix`，然后替换同目录DLL。构建和安装SHA-256均为 `E7639F4E6A00D4F1D00EC562E9E2880AEBEF11180AC261B2D04F3D3F5C19DA24`，完整路径、时间和hash见 `diagnostics/round-damage-crash-20261012/installation-fix.json`。没有控制游戏/HLAE生命周期，未提交或推送。
+
+### 2026-10-12 后续：GOTV 可见性与面板创建时序
+
+用户测试E7639F4E版后仍无显示，并明确测试为GOTV；本轮授权为“只分析和修改，不启动游戏”。console核验加载构建时间09:38:25Z，17:44:03启用POV，seek58232后tick58361的原生MVP音乐命中。原日志没有round_damage入口、记录或面板证据，不能仅凭MVP出现确认伤害统计入口执行，也不能把随后播放结束误称为崩溃。
+
+离线解析当前 `inferno_test.dem`（286101252字节）获得GOTV/SourceTV类型、network protocol14174、build10847，并能解析伤害事件。SendTables command4经Snappy解压后含 `CCSPlayerController_DamageServices`、`CDamageRecord`、`m_pDamageServices`、`m_DamageList`、`m_nSendUpdate`；证据 `diagnostics/round-damage-visibility-20261012/demo.json` 和 `schema.json`。这些证明录像有伤害事件和字段描述，不证明本次POV的运行期DamageList非空，不将“不支持GOTV网络字段”当作已确定根因。
+
+当前client完整SHA-256仍为 `44af2aa0d2c64f90d273444cb393b8b679094f0b02136dbdb89d4ec82a560008`，image base `0x180000000`。复用同版本IDB核验原生旧消息dispatcher `0xED3F30`（analysis VA `0x180ED3F30`）检查消息+80/+92两个killtype不超过6，FindHudElement后调用未hook的helper `0xEC5800`。该helper要求netvars开关为false、GameRules非空、`0xC7B720`返回对象team+999为2/3，按消息XUID+72匹配20行，读取+84/+88/+96/+100发布四个伤害属性并派发原生Reveal事件。默认netvars路径notify `0x90F9D0` 比较+0x40更新序号并在GameRules+0x9AC非零时调用hooked reporter `0xEB8B10`；两个路径具有互斥ConVar门控。本轮保存反编译结果至 `native-evidence.json`，没有新增legacy hook，没有修改ConVar或网络字段。reporter入口+6的RIP-relative load（displacement+9、下一指令+0x0D）仍指向reference RVA `0x252C608`；对象+0x58只用于读取日志，静态PE断言核验了该关系。
+
+已证实的源码/资源缺口：当前VPK CSS具有 `.TeamCounter__Align--Bottom .prdr__root{visibility: collapse;}`，上一版有意恢复CSS会保留这一观战隐藏条件。另一个缺口是即使找不到任何 `PostRoundDamageReport` 子面板，UI preparation仍设置prepared=true并缓存快照；行/头像身份不变时，稍后创建子面板不会触发重试。缺少实机面板状态，不能断言这两个条件中的哪一个实际命中了用户测试。
+
+修正上述CSS设计：仅在本效果启用且reporter接管时，对自有原生伤害面板设置inline visibility=true，覆盖GOTV布局的隐藏规则；数值、命中数、killtype、dialog变量和Reveal动画仍由原生reporter/TS处理。关闭功能/主POV/离开回合结束期时仍使用collapse屏障阻止迟到JS；释放所有权、断开或换图时清除inline覆盖恢复原生CSS。只在所有有效头像对应子面板可取得且visibility setter成功时进入POV作用域并缓存；未就绪时快照无效，后续render pass重新尝试。既有 `mirv_pov_debug_feature round_damage 0|1` 默认1、即时生效及独立范围不变。
+
+普通Release新增状态变化日志 `[mirv_pov_round_damage]`，记录stage、tick、完整controller handle、DamageList count/update、成功准备的panel数、netvars模式、native reporter调用次数及controller override次数。stage区分hook/style不可用、主POV/hud/feature关闭、无demo、回合未结束、GameRules/HUD/POV/services缺失、schema/列表无效、面板未就绪、空DamageList、调用原生reporter和异常。空列表和“native-report-called”均不等于统计可见性验证。现有 `mirv_pov_debug_feature` 无参数查询也打印最近状态；没有增加单独effect开关或依赖诊断编译宏，稳定状态不逐帧刷日志。
+
+验证：实际生产getter/report/update/clear与BuyMenu wrapper抽取回归通过65项断言，覆盖原有autosync最大深度1、off/on/主POV/seek/序列号/异常恢复，以及模拟原生GOTV CSS collapse、启用期间强制可见、释放恢复CSS、子面板延迟后重试、不把空列表日志当显示通过。当前PE/signature/layout/schema、ConVar引用及CSS/录像字段专项核验通过；Release x64编译和CRLF-aware diff检查通过。没有启动、关闭、重启或控制游戏，未做本版实际面板验证。
+
+部署：确认CS2未运行、HLAE未加载目标DLL后，备份E7639F4E版到 `AfxHookSource2.dll.backup-20261012-180809-round-damage-visibility` 并原子替换指定HLAE DLL。构建和安装SHA-256均为 `E9BC6D9069507ECC478C56355CFA0507156CDDE51CA28E19E01CCF3CD5552EBB`，详见本轮 `installation-fix.json`。未提交或推送。
+
+### 2026-10-12 后续：GOTV 空 DamageList 的录像事件补偿
+
+本次重播日志终于提供实际失败分支：19:15:39、demo tick58363、controller `01240002` 和19:15:57、tick58591、controller `00288003` 均为 `stage=damage-list-empty records=0 update=0 panels=10 netvars=1`，native reporter/controller override计数非零。因此本份GOTV中原生面板、hook和POV替换已执行，真正缺口为被观看controller没有网络DamageList；先前的可见性修复和完整调用live reporter无法制造缺失数据。没有把正常退出日志当作新崩溃。
+
+完整离线读取 `inferno_test.dem` 共141436 packet、20,771条type207事件、1,159条player_hurt。type205为Source2 legacy GameEventList，type207为legacy GameEvent，使用descriptor中实际key名与type解码。该录像无round_start/round_end事件，含23条round_prestart、23条round_freeze_end；不能只依赖round_start/end重建边界。完整message扫描没有目标原生PostRoundDamageReport消息，故不能通过解除旧消息helper门控恢复本份录像。本轮用PBDEMS2 framing、raw Snappy、protobuf wire和UBitVar消息流实现独立只读索引；不依赖csda.exe、外部Python、游戏启动或用户生成sidecar。command13 fullpacket只读取descriptor，不重计历史伤害；当前正常packet事件tick有序性和损坏/长度/复制偏移受检查。
+
+构建身份再次核验为client SHA-256 `44af2aa0d2c64f90d273444cb393b8b679094f0b02136dbdb89d4ec82a560008`、image base `0x180000000`。复用同版本IDB补查：publisher `0xEC9000` 的 `movss [record+0x68]` 通过XMM2写float属性，+0x6C为hits，+0x75为0..6 killtype。Schema静态descriptor `0x221A380` 的字段为 `m_flDamage` (+0x64)，`0x221A3A0` 为 `m_flActualHealthRemoved` (+0x68)；name strings RVA `0x1AEEAF8/0x1C0D7E0`，字段注册helper `0x8FE8C0` 的反编译亦确认名字顺序。原生UI读取实际扣血，不是包含致死过量的原始伤害。索引使用hurt的dmg_health及剩余health，按spawn/每轮初始HP和此前所有hurt（含世界/自己伤害）裁掉致死overkill，不把总量硬限制为100；分生命累计，death提供default/headshot/blast/burn/slash/shock类型。分析VA均为base+RVA，仅本构建有效。
+
+原生reporter仍为hooked `0xEB8B10`；以下均是**未hook的native playback helper**：reporter+0x77 E8解析clear `0xEBD8E0`，+0x138解析publisher `0xEC9000`，+0x1E5解析allocator `0xC30A20`，+0x17D解析symbol interner `0x177FAA0`。RIP-relative refs +0x19A/+0x1F2/+0x256分别为UI engine槽 `0x272ABC0`、Reveal symbol `0x223C9C0`、CUIEvent vtable `0x1CB5BA0`。源码验证这些call/opcode、helper入口和+0x68/+0x6C/+0x75 load，代码目标必须在本模块text，数据/vtable必须在image范围。槽位和构造遵循原生：UI engine slot33取得avatar和TeamCounter的CPanelPtr handle，原生allocator分配32字节event，+0为final CUIEvent vtable、+8为event symbol、+0x0C为target handle、+0x18为avatar参数；slot47接受event指针的地址并接管所有权。native row slot经 `0xAC9D90` 解析为entity index=slot+1；该helper本轮另行反编译核验，无新增hook。详见 `diagnostics/round-damage-gotv-20261012/native-fallback.json` 和 `static-audit.json`。
+
+实现来源明确分开：有原生DamageList时完整执行原生live reporter；只有列表为空才由 `MirvPovDemoDamage.h` 的录像事件索引提供当前回合、当前tick、当前POV与每个avatar的given/taken数值。`MirvPovHud.cpp` 把结果放入私有120字节参数buffer，调用原生clear/publisher和Reveal事件；UI dialog变量、颜色、图标、优势class和动画仍由游戏原生TS/CSS处理。**GOTV补偿的统计数据由DLL从真实录像事件恢复，不能继续称所有数值均来自原生网络DamageList**。没有修改controller/services/vector、ConVar、游戏资源或用户配置。
+
+解析通过现有thread pool在后台处理，只持有路径/索引/共享cache，永不访问entity或Panorama；文件大小不会阻塞render线程。主线程用release/acquire状态读取完成后不可变的索引，结合ready状态、round start/end、已发生事件数、原有controller/row指纹触发重新发布；稳定帧不重复Reveal，未来tick事件不提前显示。回合是否结束仍由当前GameRules非freeze且win reason非零判断，GOTV未传round_end时index.end=-1仅是未知值。换路径、无demo和level init取消旧task并清cache；旧task持有自己的cache，不能污染新录像。相同文件重播/seek可复用不可变索引，新的level init会重建，即使路径相同。未启用主POV/hud/round_damage不发起新扫描；已读cache可用于off/on。面板未就绪会重试，新增publisher/Reveal的SEH异常尝试清理部分界面并使快照失效。
+
+控制仍为普通Release默认1的 `mirv_pov_debug_feature round_damage 0|1`，即时生效、独立于其它效果；关闭/主POV关闭/新回合/离开demo沿用自有面板collapse屏障和释放策略，重新开启不要求从回合开始播放。日志新增 `demo-fallback=1`、`demo-index-queued`、`demo-index-loading/failed/unavailable`、`demo-report-called`、`demo-no-damage`、`demo-round-unavailable`、`demo-publish-exception`，发布另打印row数和回合边界；`native-report-called`/`demo-report-called`都是调用状态，不等于已实机截图确认显示。
+
+验证：生产C++索引完整解析本份录像23个回合，406项断言通过；优化扫描单次约0.6秒，属于离线机器测量、不保证游戏运行时耗时。tick58363的slot1->10为实际扣血100、2hits、default kill；tick58355仅81、1hit、无kill；目标slot2对slot9为100、2hits、headshot。生产HUD/getter/cache/native事件控制流mock90项断言通过，包含loading->ready、空列表补偿、原生event字段和所有权模拟、稳定不重播、seek未来事件过滤、目标切换given/taken、off/on/主POV、重播cache reset、真实threadpool取消任务隔离、部分publish异常后清理和retry。当前PE signature/layout/calls/RIP refs/两个health descriptor专项断言及Release x64构建通过；独立复核指出未知frame seek可能越过EOF和事件乱序隐含假设，现分别使用ignore+gcount检查和建索引时有序性检查；不足14bit packet尾部仍按现有协议读取器处理，未把该兼容行为当严格padding验证。
+
+局限：本轮按用户要求未启动、关闭、重启或控制CS2/HLAE，未确认真实原生事件的最终屏幕效果。GOTV fallback使用事件整数HP，不能声称逐位等同live服务端float累计；非标准初始HP、同slot中途换身份、特殊逐弹/同shot多事件的native命中合并仍需模式实测。普通本份录像的扣血/目标映射已离线验证。源码和分析未提交/推送，后续部署记录见本轮 `installation-fix.json`。
+
+部署完成：再次确认CS2未运行且HLAE未加载目标DLL，于19:59:23备份旧版到 `AfxHookSource2.dll.backup-20261012-195923-round-damage-gotv` 后原子替换。安装路径为 `D:\Edu\Python\CS_AutoHighlight\tools\hlae\x64\AfxHookSource2.dll`，构建/安装SHA-256一致，均为 `DD020E062B65476E88742B1D59879C6332C4C37A344BF4DEA3560F559430844E`；备份旧hash为 `E9BC6D9069507ECC478C56355CFA0507156CDDE51CA28E19E01CCF3CD5552EBB`。CRLF-aware diff检查通过，未启动或重启游戏/HLAE。
+
+提交前整理：将native publisher的私有参数buffer整理为 `PovRoundDamageArgument`，用sizeof/offsetof四项编译期断言锁定120字节大小及actual health/hits/killtype偏移，保留原有运行期instruction契约验证；没有改变累计或显示规则。去除解析器未使用的include，中英文README补充默认开启、hud依赖、即时开关、seek/目标切换、退出清理和GOTV伤害事件计数的限制。整理后Release x64构建、406项解析断言、90项生产控制流断言及PE专项检查再次通过；未启动游戏，仍不能将模拟验证写成实际显示已通过。当前工作区中2026-09-22切枪音效调查属先前未提交内容，保留在工作区，本次只提交2026-10-12伤害统计记录。
+
+## 2026-10-12：暂停录像时购买菜单阻挡切人输入
+
+### 构建身份与原生行为
+
+安装 client.dll 的同步器 dry-run 完整 SHA-256 仍为 `44af2aa0d2c64f90d273444cb393b8b679094f0b02136dbdb89d4ec82a560008`，复用 `diagnostics/client-dll-analysis/44af2aa0d2c64f90/client.i64`。安装 panorama.dll 的完整 SHA-256 为 `4b3eb751f78bcbea82b146dcc5e2668d8fa19263c82dd35321441feb2be43c24`，本轮复制并建立同 hash 数据库；没有使用旧 `a607e0...` 库的地址。两模块 analysis image base 均为 `0x180000000`，下列 analysis VA = base + RVA，仅适用对应完整 hash。
+
+原生 CCSGO_BuyMenu 构造 RVA `0xD97770` 在 VA `0x180D979CE` 通过 client global `0x2793D20` 的 virtual slot23 注册 `CSGOBuyMenu`，priority1000，handler 为 menu+32。handler vtable RVA `0x1CB0A68` 的 slot0 为 RVA `0xDAAB30`，ABI `intptr_t __fastcall(void *handler, void *event)`；入口先由 handler-32 取得 menu，并检查 menu+8 UIPanel slot34 的可见性。随后只处理 event+8 为0/1的事件，读取 event+32 的 key code，在数字类快捷键、关闭键、捐赠修饰键等分支返回1表示处理。此处理条件不要求 demo tick 前进；不能通过阻止真实购买/出售让它自动停止接收输入。
+
+原生 open/close 仍为 client RVA `0xDB4FC0/0xD9E230`（已有 detour）。Open 先可见性判定，再显示、移动 TeamCounter、刷新装备等；close 隐藏并执行原生恢复。POV 的 Close 在 `g_Active && g_Wanted` 时拒绝 viewer-side 关闭，等待记录玩家关闭菜单。用户描述的暂停锁住与这组可见性/输入处理/关闭屏障相符，但本轮没有采集其实际暂停场景输入调用序列，不称为已实机证明的唯一根因。
+
+Panorama 本轮反编译和 PE vtable 核验结果如下；这些 setter/getter 是未 hook 的原生 helper，仅调用：
+
+| CUIPanel slot | RVA | 原生含义 |
+| --- | --- | --- |
+| 31 / 32 | `0x112B60 / 0x112B30` | parent / window |
+| 165 / 166 | `0x1125A0 / 0x104440` | accepts-focus getter/setter，panel+554 bit4 |
+| 178 / 179 | `0x112510 / 0x1117C0` | focus-context getter/setter，panel+554 bit2 |
+| 203 / 204 | `0x1126B0 / 0x112570` | hit-test setter/getter，panel+554 bit8 |
+| 206 / 207 | `0x112630 / 0x112560` | hit-test-children setter/getter，panel+554 bit32 |
+
+CUIPanel vtable RVA `0x4CCFF8`；slot203/206会调用原生状态失效 helper，不能仅直接覆盖字节假装完整 setter。Window slot4 返回其 input。CUIWindowInput vtable RVA `0x4D4E98`；slot19 / RVA `0x13A4B0` 是 `SetInputFocus(input, panel, bool scroll, bool context)`，该入口本轮新增 detour。其 input+32 是实际 focused panel 弱句柄，+24 是 focus context 弱句柄，反编译确认 SetInputFocus(nullptr,false,false) 清除二者并执行原生焦点标志/事件清理；slot22/RVA `0x139B90` 为 context getter。本轮读取弱句柄并经现有 UI engine slot34 解析，不保存可在卸载后悬空的 focus 指针。
+
+### POV 实现与独立控制
+
+`MirvPovBuyMenu.cpp` 新增 `KeyInput` 和 `InputFocus` detour，前者仅对正在模拟的菜单 handler 返回0，让后续输入处理器继续处理；后者仅拒绝把焦点设置到该菜单或其子树，其他界面正常透传。Open 的临时 `OpeningInputScope` 在 native FullRefresh 和 CacheMenu 前就限定焦点请求范围；ApplyInputState 必须等 CacheMenu 获得可解析的确切弱句柄后才保存/修改标志，避免把原生 Open 内部刷新当成已拥有的菜单，丢失原始状态。
+
+`ApplyInputState` 保存 root 的四个原始布尔值，关闭 root/children 的鼠标命中及 root 的 accepts-focus/focus-context；只有实际变化才调用 setter。已有焦点仅在 focused panel/context仍属于该购买菜单时通过原生 trampoline 清除，不清除控制台/demo UI的焦点，不抢夺其他overlay的焦点。按当前菜单弱句柄辨认所有权，父链遍历最多128层。检查完整 Panorama hash，并逐项验证使用的 UIPanel vtable slot，验证 input 的slot19/22再读取私有句柄；未知 Panorama 构建不安装两个输入 hook，状态报告 `input_supported=0` 并告警，保留原有购买菜单模拟。
+
+普通 Release 共享 registry 新增 `mirv_pov_debug_feature buymenu_input_passthrough <0|1>`，默认1、即时应用、需主POV和购买菜单模拟。0只恢复保存的菜单输入标志和原生输入hook透传；1重新保存/禁用并释放仍属本菜单的焦点，不关闭 promo/layout/model 等效果。`all` 也触发即时reapply。配置在主POV启停间保留。Open返回后、Refresh/FullRefresh/Hover/Think返回后以及Update每帧重新施加；Update路径不依赖tickChanged，因此暂停时同样更新。原生 close前、Reset、切人、seek、demo/level teardown和主POV关闭恢复标志并清保存状态；layout已销毁时只清弱句柄状态、不解引用旧panel。
+
+中英文 README 记录命令/default/scope/时机/清理及取舍：穿透开启时录像菜单只作展示，不能鼠标悬停或点击；关闭控制恢复交互处理。未修改购买判断、记录buy bit、游戏VPK、ConVar或其他UI的输入状态。
+
+### 验证与边界
+
+Release x64构建通过。`diagnostics/buymenu-input-20261012/test.py` 提取生产的apply/restore、弱句柄所有权、focus/key detour和opening scope，仅mock原生ABI边界，35项断言通过：Open内部刷新尚无handle不改原值，开菜单途中focus拦截，暂停重复帧，native覆盖后重施加，其他panel/handler透传，off/on/re-enable、主POV启停，关闭恢复，原值部分为false的恢复，销毁旧handle，未知build/panel拒绝，父链环路有界。`verify.py` 用实际PE独立核验完整hash、12个Panorama vtable slots、client handler vtable/入口指令以及生产集成点，通过。`native-evidence.json` 保存本轮原生伪代码，`static-audit.json` / `control-test.log` / `build.log` 保存核验结果。
+
+实现阶段的35项检查属于静态和控制流模拟核验，不能当作游戏实测。本轮没有由代理启动、关闭、重启或控制CS2/HLAE。安装后用户反馈“成功了”，确认原先暂停demo切到正在购买的玩家后无法继续切人的问题已解决；未取得逐键测试日志，不将该反馈扩大为所有快捷键、控制台/demo面板、全部开关组合或游戏模式均已实测。
+
+部署：21:12:21再次确认CS2未运行、HLAE未加载目标DLL，通过File.Replace备份并原子替换 `D:\Edu\Python\CS_AutoHighlight\tools\hlae\x64\AfxHookSource2.dll`。构建和安装完整SHA-256一致：`6A4D05D922D79E604E2311B5645E7A753A6800ACE9891DD24458A4CDD0E6B531`；旧版备份 `AfxHookSource2.dll.backup-20261012-211221-buymenu-input` 的hash为 `DD020E062B65476E88742B1D59879C6332C4C37A344BF4DEA3560F559430844E`。证据保存在本轮 `installation.json`，没有启动或重启游戏/HLAE。
+
+数据库保存请求返回300秒超时，磁盘已生成 `diagnostics/buymenu-input-20261012/panorama.i64`（82,536,547字节），本轮未重开验证该数据库；已完成的原生伪代码另外保存在 `native-evidence.json`，ABI核验直接读取对应hash的PE，未依赖这次保存成功。
+
+## 2026-10-15：游戏更新后的 POV 兼容性审计（仅诊断，未适配）
+
+### 构建身份、范围及证据
+
+本机安装文件重新计算 SHA-256 并将 client 输入复制到独立版本目录。以下模块 image base 均为 `0x180000000`；本节统一使用 RVA，analysis VA = image base + RVA，不将旧构建地址当成当前事实。
+
+| 模块 | SHA-256 |
+| --- | --- |
+| client.dll | `659940c1db362ed981d1df10637cec8c2a3d99409b77fc3b73e435e4649e36b0` |
+| panorama.dll | `b5028e9077f0176cd338e6cdac92b8d5024519e6833bd0e979a2f1062ccef412` |
+| engine2.dll | `6456df18d8f954394024c2c07da8c848df15a5ace74ce7390d78970ceb39ee21` |
+| schemasystem.dll | `d2a9b5164cb68953e77d0ef424c1263d2cc452a75e935316bc8b4c4500e63648` |
+| soundsystem.dll | `4de8a596efcca2619fa55a46bedb151b7e835a52560c37849bbfb03ade7ad36b` |
+
+client image size `0x299D000`。IDA 新基线识别106920 functions / 66381 strings，warmup确认自动分析及Hex-Rays ready；该基线不表示所有函数都已人工语义核验。独立输入位于 `diagnostics/client-dll-analysis/659940c1db362ed9/`。本轮源代码审计基于 HEAD `8ef281f476dfe5e521bf3cee4b8a95745fb864ee`；用户日志的构建标记为 `4f37e234-dirty`，未据此假定用户运行二进制与当前HEAD逐字节一致。
+
+证据位于 `diagnostics/pov-update-20261015/`：`pattern-audit.json`（85条POV源码签名）、`comparison.json`（74条新旧client唯一命中的外围函数比较、迁移候选及schema候选）、`semantic-diffs.json`、`flash-calls.json`、`contracts.json`、`remaining-contracts.json` 与 IDA `native-evidence.json`。迁移投票只是候选，不可直接用于补丁；`compare.py` 的BuyMenu候选仅提取 `g_Base`（client），Panorama地址由RTTI/vtable单独读取。IDA batch的长反编译输出存在截断，关键指令另用PE/Capstone验证。schema候选检索不能替代运行时按类限定的schema查询。
+
+### 游戏原生逻辑及已确认需要适配的接入
+
+1. **闪光画面**：compact call `0x11C96CB` 和per-view call `0x11E00ED` 均调用 predicate `0xCE2420`，返回点分别为 `0x11C96D0/0x11E00F2`。per-view现在读取 `[rbp+0x238]`、`[rbp+0x220]` 并对 `r15+0x1398` LEA，旧签名的 `rbp+0x250/+0x238` 与r13编码不再成立。`MirvPovHud.cpp:1284-1308`因此拒绝安装flash predicate detour；需迁移上下文签名并保留共同E8目标验证。该结论是画面路径，不等于服务器闪光/HE失聪阈值改变；本轮未分析server.dll或验证听感。
+2. **雷达阵营/C4显示**：原生bomb-package update迁移到 `0xEC71C0`，与旧函数同长但寄存器和部分观察/高度逻辑均变化；结合 `CCSGO_HudTeamCounter`、`PlantedBombAnimateRed` 等字符串及原生调用链核验身份。root `+0x2A0/+0x17808/+0x17810`仍在当前函数中出现，不能因此推定全部对象ABI均验证。`MirvPovRadar.cpp:665-729` 的package入口、HUD lookup、slot resolver、relation caller四个签名失配。relation所在更新函数迁移到 `0xEBE8C0`，原本 `[rsp+0x38]` 的controller改存 `[rbp-0x80]`，结果仍写 `[rbp+0xA0]`。现有安装失败关闭并回滚该组presentation patches，故CT视角C4红色/关系等修正需要适配，而非只替换一个入口签名。package updater与relation为既有detour；HUD lookup、slot和颜色resolver是仅调用的helpers。
+3. **购买菜单及暂停输入穿透**：`MirvPovBuyMenu.cpp:21-24,678-706`仍绑定client `44af...`，新hash导致所有菜单模拟hooks拒绝安装。旧open/close/refresh/full-refresh/key handler分别映射到候选 `0xDB7E90/0xDA1100/0xDBB1E0/0xDBB280/0xDADA00`，大部分菜单函数归一化相同，但候选不是已完成的适配。`m_bIsBuyMenuOpen=0x15EA`、inventory `0x820`、weapon/item services `0x12F0/0x12F8`的descriptor候选仍存在。Panorama完整hash也改变，使 `DiagnosticPanoramaSupported()` 为false，单改client hash不能恢复输入穿透；当前RTTI实测CUIPanel/input已用的16个槽位目标地址保持，但完整布局、getter/setter指令和菜单事件creator/globals仍需专项核验。不得只放宽hash或沿用旧RVA。
+4. **无线电文字、击杀奖励文字的共享demo门控**：原生HudChat formatter `0x11A5440` 在 `0x11A546E` 调用真正demo getter **`0xD36BC0`**，它返回对象RVA **`0x223F840`**；在 `0x11A5473` 检查对象 **`+0x82`**，非零则跳过本次格式化/notice。RadioText formatter `0x11A7CA0` 的 `0x11A83FA` 和TextMsg handler `0x11A8DC0` 均到该共享formatter。旧getter签名仍唯一命中 **`0xD36BD0`**，但返回的是另一个对象 **`0x223F940`**，不是原生formatter使用的对象。`MirvPovRadio.cpp:157,3081-3100,3182-3187,3284-3334` 与 `MirvPovKillReward.cpp:71,450-455,1301-1323` 会继续对误识别对象 `+0x72` 临时读写；这是比零命中更重要的静态身份错误。KillReward `:1261-1282`限定formatter前0x200范围的 `80 78 72 00 0F 85` 也不再匹配；全模块仍有一个同形命中 `0x83BA04`，与目标范围无关，不能把全局命中当作兼容。需要一起修复getter身份、字段偏移和局部补丁条件；不能仅修改常量而保留错误getter。此处是已有hook/patch内使用的helper，不新增hook。最终文字呈现、声音fallback是否掩盖缺口仍须实际demo验证。
+5. **MVP播放诊断观察器**：核心player getter `0xC7C160`、listener call `0xCEAB43+15`、mute call `0xEC89D8`的调用关系仍通过，共享getter为 `0x96A8F0`。失配的是只读observer使用的music demo gate：music `0x76CD70` 在 `+0x60`调用 `0xD36BC0`，之后检查 `+0x82`；指令增长3 bytes，submit从music `+0x306`变为 **`+0x309`**。`MirvPovMvpMusic.cpp:73,156-173`仍要求旧gate签名、`+0x306`和诊断指针`+0x72`，因此playback observers不安装。核心上下文已在调用observer前建立，不能把此失配写成MVP音乐功能整体失效。修复范围是诊断定位/字段与observer契约；保持原生静音条件，不清除music suppress。
+
+### 已通过的局部静态核验及剩余不确定性
+
+- 回合伤害reporter `0xEBD170` 的controller services `+0x830`、record size120、rows `+0xF0`/stride`0xE0`、20 rows及fallback publisher的 `+0x68/+0x6C/+0x75` loads检查通过；getter/clear/publisher/symbol/allocator分别为 `0x96A8B0/0xEC1F70/0xECD690/0x17858C0/0xC319D0`。只有reporter和controller getter是既有detour，其余为仅调用的播放helpers。用户的 `hooks-installed`、`demo-fallback=1`是初始化成功状态，`controller=FFFFFFFF records=-1`这条安装阶段快照本身不是功能失败证据；不能据此承诺实际统计已经显示。
+- 玩家语音 `0xB46960` 仍从message `+0x40/+0x6C`读取已用字段，签名和关键指令通过；差异主要为原生内部全局数组重定位。SoundCircle三处caller `0xEB25F5/0xEBF385/0xED4AB9`的前两目标同为 `0xC7B9D0`、第三为 `0xC7C160`；DoStartSoundEvent `0x3D06F0+0xEC`到 `0x3AEB40`，`+0xB8`接口load/尾部检查通过。未实际调用hash helper或验证声音输出。
+- 拾取active builder `0xEB4260` 与caller `0xEAF86A`的E8目标一致。死亡画面使用的 `m_bKilledByHeadshot`从 `0x1EC9`变成 `0x1EC5`，护甲从 `0x1ECC`变成 `0x1EC8`；当前源码通过schema动态取得，未发现需硬改这两个偏移的证据。死亡updater对应差异也为原生字段迁移。其余签名命中、归一化比较与vtable目标记录不构成所有ABI/生命周期/图像/声音的全面验证。
+- 85条签名中6条无任何模块命中（flash1、radar4、MVP observer1）；另有3条广义多命中：DeathCam只在已验证updater内部搜索、Radio emitter再按typed vtable筛选、Panorama style setter有两处call。多命中本身不新增判为故障，亦未对全部RTTI/接口/资源完成穷尽核验。
+
+### 本轮改动与验证边界
+
+仅添加本轮诊断脚本/报告、当前hash的分析库并追加此记录，保留原有未提交内容；未修改功能代码、未构建/安装测试DLL、未提交/推送，未启动/关闭/重启或控制游戏。无新增用户可见效果、feature或默认值变更。后续适配应先完成上述身份/布局核验，再做Release构建、实际加载hash和demo的off/on/re-enable、切人/seek/菜单输入及画面声音验证；本轮不宣称这些运行测试已通过。
+
+保存补记：IDA open/save的前台请求分别返回300秒超时；open之后list/warmup/survey/定向分析均成功。save后实际生成 `client.i64`（621200817 bytes，文件头 `IDA2`），同步器finalize成功，未重新打开该库验证完整性；原生反编译和PE证据另行保存。其余四个模块的输入副本与复核hash保存于本轮 `modules/` 和 `input-verification.json`。当前HLAE安装DLL重新读取SHA-256为 `6A4D05D922D79E604E2311B5645E7A753A6800ACE9891DD24458A4CDD0E6B531`，本轮未改动该文件；磁盘hash不是实际运行进程加载模块的测量。
+
+### 同日适配：用户授权修复并替换DLL
+
+安装client完整hash复核仍为本节 `659940c1db362ed981d1df10637cec8c2a3d99409b77fc3b73e435e4649e36b0`。以下均为该hash的RVA，analysis VA = `0x180000000 + RVA`。前述“仅诊断”记录保留为修复前状态，本段记录后续代码及验证。
+
+- `MirvPovHud.cpp::MirvPovHud_ResolveFlashContexts`更新per-view新栈位移和r15编码，继续验证compact/per-view的E8同到 `0xCE2420`，不改变原生闪光/HE的声音阈值。`MirvPovRadar.cpp::ResolveRadarNativeTargets`更新四条签名；relation call改为新序列 `+8`（`0xEBEC08 -> 0x8D9290`），HUD lookup `0xEC7386 -> 0xE81830`、slot `0xEC73BB -> 0xEB4690`，package updater为 `0xEC71C0`。仍保留唯一命中、范围检查和失败回滚；无新增patch或寄存器改写约定。
+- BuyMenu仍按完整client hash和schema `0x15EA`门控，image范围更新 `0x299D000`。全部detour迁移：open/close `0xDB7E90/0xDA1100`，refresh/full `0xDBB1E0/0xDBB280`，hover/think `0xDC2530/0xDA9450`，pawn/controller `0x96A8F0/0x96A8B0`，loadout/hover `0x904140/0x9040A0`，buy-bit/purchase/sell `0xC949F0/0xDAA360/0xDAA6A0`，model/select/SetModel `0xDC0D40/0xDB7730/0xE5EDF0`，KeyInput `0xDADA00`。仅调用helpers：symbol `0x17858C0`、item lookup `0x11360B0`、pawn model `0x21C8C0`、inventory manager **`0x8396F0`**、default loadout `0x83C2A0`、acquire/owned `0x8C0CE0/0x8FF0D0`。特别排除初始投票候选 `0x839730`：它不是8-byte manager getter，最终getter由原生loadout调用确认。
+- 原生EventOpenBuyMenu注册函数 `0xFE5E0`同时引用名字字符串 `0x1CB5288`、symbol `0x2241704`和creator **`0xDB2AC0`**。creator读取同一symbol、分配32-byte事件、使用UI engine slot33；它仅被Dispatch调用，不hook。UI engine global迁到 `0x2733F40`；cant-afford/cant-buy symbols迁到 `0x25C8834/0x25C8838`；promoted reference迁到 `0x252DE80`。原生刷新helper `0xDADEB0`（仅分析、不新增调用/hook）提供这些global的RIP引用身份；与旧helper差异仅为armor成员 `0x1ECC -> 0x1EC8`。源码不直接读取这两个armor偏移。
+- Panorama完整hash更新为上表 `b5028e...cef412`，16项已用vtable函数归一化相同，包括input+24/+32和panel flag访问的getter/setter。保留原有vtable目标校验、未知构建拒绝、暂停帧重应用、weak handle所有权检查、off/on/seek/切人/退出清理及真实purchase/sell隔离；不绕过兼容性门槛。
+- Radio和KillReward不再用会误识别的独立LEA/RET签名。改由唯一原生music `call -> cmp [rax+0x82] -> jnz`上下文解E8，核对getter在text内及LEA/RET入口；实际目标必须为 `0xD36BC0`，对象 `0x223F840`。已有临时门控保存/恢复改读写 `+0x82`，保留SEH/finally恢复和原生透传。KillReward限定formatter邻近范围的compare/JNZ更新为disp32编码，patch从compare `+7`开始，仍只覆盖六字节条件跳转；不使用另一个对象 `0x223F940`。
+- MVP只读观察器同步新gate、music `+0x309` submit及诊断读取 `+0x82`；仍不清除该音乐门控。核心上下文和原生音量/许可/声音提交透传保持，无新增主动补播。
+
+验证：`static-fix-audit.json`90项当前PE/源码检查通过，85条POV签名全部命中（广义多命中仍由各模块自身上下文筛选），包括flash共同target、雷达scoped helpers、完整BuyMenu地址集合、23组原生函数语义/归一化比较、事件注册身份、four globals、Panorama16槽和正确demo对象。原生armor成员差异在语义比较中显式列明，未把不同函数简单视为字节相同。普通Release `AFX_MIRV_POV_DIAGNOSTICS=OFF` x64构建通过；购买菜单生产输入控制流35项断言、MVP生产上下文28项断言及observer原参数/返回值/静音状态/异常恢复模拟通过。静态与mock检查不是实际游戏音视频验证。本次无新增效果或控制，沿用现有feature默认值、范围、即时/下次启用语义和清理行为。
+
+部署：确认CS2未运行、已开的HLAE启动器没有加载目标DLL、目标文件可独占打开，并再次核对client完整hash后，用同目录candidate及File.Replace备份并原子替换 `D:\Edu\Python\CS_AutoHighlight\tools\hlae\x64\AfxHookSource2.dll`。旧版备份 `AfxHookSource2.dll.backup-20261015-114810-client-update`，旧版/备份SHA-256均为 `6A4D05D922D79E604E2311B5645E7A753A6800ACE9891DD24458A4CDD0E6B531`；新构建/安装SHA-256均为 `F10B3086F5B42536951E75C79AE9C32AC94F5BB4279E2CF928294E206B94CB0F`。详细记录及受保护的部署脚本为本轮 `installation.json/install.ps1`。未启动、关闭或重启CS2/HLAE，未提交/推送；本次仅验证磁盘部署，实际加载和demo画面/音频待用户回放确认。
+
+## 2026-10-15：恢复顶部 HUD 当前 POV 目标高亮
+
+### 构建身份与原生证据
+
+用户在上述更新适配后反馈观战对象的HUD高亮消失。当前安装/分析client完整SHA-256仍为 `659940c1db362ed981d1df10637cec8c2a3d99409b77fc3b73e435e4649e36b0`，image base `0x180000000`；以下RVA的analysis VA均为base+RVA。复用该hash的输入做定向PE/Capstone验证，没有把旧build地址当成当前结论。
+
+- 原生builder **`0xEBA820`** 在 `0xEBA96B` 读取player state **`+0x17`**，取最低位后七次翻倍，与其它行状态组合，于 `0xEBA9F7`写output **`+8`**的flags；因此对应mask **`0x80`**。builder input总大小仍使用已核验的 `0x38`。它属于已有TeamHealth detour，未新增hook。
+- 原生通用avatar发布函数 `0xECC1F0` 在 `0xECC455` 引用当前字符串 **`Avatar__SpectateTarget`**（`0x1CDF620`），经symbol interner建立槽 **`0x25D77CC`**；`0xECCD53/0xECCD59/0xECCD67`读取本次解包的布尔值、同一symbol，调用panel vtable **slot160 / +0x500**设置class。此通用发布器、symbol helper和class setter均未新增hook，也未由POV直接调用。
+- 已有equipment presenter **`0xECD9A0`**的四处pawn上下文（连同builder）仍到 `0xC7C160`；builder `+0x4B`和presenter `+0x107`仍共同调用controller slot resolver **`0xACAC70`**。该resolver仅被调用，返回controller；不能拿pawn替代controller。presenter的row结构与builder输入不同，本次只读取两者共同的开头slot，绝不把presenter row+0x17当成builder状态字段写入。
+
+### 源码缺口与修复
+
+`MirvPovTeamHealth.cpp::New_BuildPlayerData`此前无条件将副本的 `playerState+0x17`清零，当前POV行也被清除。此为确定的源码缺口，且新旧builder/presenter的归一化比较相同，不是此次游戏更新的签名失配。未采集用户原失败场景的实际callback/截图，不把代码结论扩大为已实机复现的唯一原因。
+
+本次新增 `IsPovHighlightTarget`：使用当前controller和原生slot resolver做类型/队伍验证及对象身份比较，仅当前有效T/CT POV行返回true；不缓存entity或panel指针。builder仍只修改0x38-byte输入副本，把副本+0x17设为当前目标状态，完整调用原生builder，原输入和敌方血量清理保持。presenter对缓存output+8仅改mask0x80，使切人、seek及控制切换后不必等待新的player-state构建。敌方health+0x0C清零、原生health变量补发、武器字符串和其它flags均保持。初始化增加builder+0x14B读字段和+0x1D7写flags的原生指令校验，布局不符拒绝安装。
+
+新增普通Release独立控制 `mirv_pov_debug_feature hud_target_highlight 0|1`，默认1、依赖 `teamhealth`及主POV。0只去掉POV目标高亮，1恢复，不关闭敌方血量隐藏或其他HUD效果。registry配置立即更新active，显示随原生HUD刷新更新；通用class发布位于equipment回调之前，已有缓存行的修正可能在后一轮原生发布反映，不宣称命令返回时同步重绘。偏好在主POV启停间保留。关闭主POV/TeamHealth后现有hooks完整透传，原生状态重建/发布恢复原生观战标记；无独立持久面板状态或跨seek指针需要释放。中英文README同步记录命令、默认、依赖及清理语义。此前适配段“无新增效果或控制”仅描述前一轮兼容修复，本轮新增控制单独记录于此。
+
+### 验证边界
+
+证据目录 `diagnostics/pov-highlight-20261015/`。`builder.asm/presenter.asm`和 `static-audit.json`记录当前hash、唯一入口、7次翻倍/0x80映射、四处pawn calls、controller resolver和原生class的symbol/setter链；`control-test.log`41项生产函数提取模拟通过：当前/其它队友/敌方行、输入副本不改原值、武器和其他flags保留、敌方health仍隐藏、缓存行目标切换/清理、off/on/re-enable、主POV及teamhealth停用透传、无效slot/目标/异常lookup等。普通非诊断Release x64构建与 `git diff --check`通过；独立只读源码复核未发现代码问题。没有启动/关闭/重启/控制游戏，未实际截取高亮显示或验证暂停场景刷新频率；mock/native指令证据不是最终屏幕呈现验证。
+
+部署：再次确认CS2未运行、HLAE未加载目标DLL且目标可独占打开，复核安装client hash后原子替换既有HLAE路径。旧版备份为 `AfxHookSource2.dll.backup-20261015-121014-target-highlight`，备份SHA-256 `F10B3086F5B42536951E75C79AE9C32AC94F5BB4279E2CF928294E206B94CB0F`；新构建/安装SHA-256均为 `72C6BF3FAAF6B291E45BF43854EDC9F9642CDCBB868CFB26EC90107E339D44E0`，见本轮 `installation.json`。未启动/关闭/重启游戏或HLAE，未提交/推送，实际显示仍待用户回放确认。
+
+命名整理：按用户要求，注册表、调用点、中英文README及验证脚本统一使用 `hud_target_highlight`，不保留旧名称别名，效果及默认值不变。当前PE静态验证、命名一致性、Release x64构建、DLL内新名称存在/旧名称不存在和diff检查通过。确认游戏未运行后再次备份/原子替换，备份 `AfxHookSource2.dll.backup-20261015-122829-hud-target-highlight` 保存上述72C6版；新构建/安装SHA-256均为 `E91C8D0840D100288B9E24310370597A2BB9903842A923DC403272341A21A638`，见 `installation-rename.json`。未控制游戏生命周期。
+
+## 2026-10-16：购买菜单人物预览的录像手套（实现待实机确认）
+
+### 构建身份与游戏原生逻辑
+
+同步器重新读取本机安装client，完整SHA-256仍为 `659940c1db362ed981d1df10637cec8c2a3d99409b77fc3b73e435e4649e36b0`。复用 `diagnostics/client-dll-analysis/659940c1db362ed9/client.i64`，本轮已成功重新打开该数据库；未覆盖基线。image base为 `0x180000000`，下列为该完整hash的RVA，analysis VA=base+RVA。证据保存在 `diagnostics/buymenu-gloves-20261016/`。
+
+原生BuyMenu model函数 `0xDC0D40`（已有detour）先检查pawn/preview和武器item缓存；发生装备重建时从inventory manager `0x8396F0` 返回对象的 `+338128` 取观看者库存接口，以virtual slot8查询team的agent槽38和gloves槽41。`0xDC14E6`查询槽41，`0xDC1562`通过preview virtual slot108 / +864提交手套item ID字符串。该接口绕过现有 `ObservedLoadout` 的controller inventory服务，因此现有“人物模型已换为被观察者”不代表手套也来自被观察者；本轮没有采集原失败场景的实机调用，不把静态来源缺口描述成已复现的唯一运行时原因。
+
+`SetPlayerModel` / `0xE5EDF0`仍先于装备提交；该函数在需要换模时清空预览装备列表。单独再设置一次人物模型会影响武器等附件，不适合用来补手套。通用装备提交入口为 `0xE3DA70`，不是手套专用setter；`0x119B620`判断的是 `pet`，不能用来识别手套。上述两个函数仅分析，本轮不hook、不主动调用。
+
+原生 `CUI_Player3dPanel` 的单人物更新函数 **`0xE68560`** 支持slot `0 <= slot < preview+2288`，通过 `preview+2296`的160-byte records和record+0完整entity handle找到 `csgo_previewplayer`，record+144表示生成尚未结束。装备字符串解析得到item后，`0xE68B8D`调用 **`0x119B150`**识别 `clothing_hands`并排除默认定义；`0xE68BAC`调用 **`0x1185620`**比较初始化状态、definition和拆分item ID；不一致时 `0xE68BBF`调用 **`0x1184AD0`**的原生 `C_EconItemView`赋值，将完整物品复制到preview pawn **`+0x1770`**，随后 `0xE68BC4`写 **`+0x176D=1`**要求重新应用手套。无有效手套时 `0xE68C24`调用 **`0x119B0B0`**清空preview物品，再置相同reapply flag。实际材质/模型渲染在后续游戏更新发生，调用成功不是画面确认。
+
+原生赋值helper复制definition、item ID及动态属性（包括 `+0x208/+0x280`的属性列表），而非只按definition重新创建默认item；有自管缓冲区和属性对象，不能用memcpy替代。schema descriptors独立确认 `C_CSPlayerPawn.m_EconGloves=0x1770`、`m_bNeedToReApplyGloves=0x176D`、`m_nEconGlovesChanged=0x1D20`。definition/initialized在物品内的 `+442/+488`亦由当前原生路径确认，未沿用旧dumper常量。
+
+### POV实现、控制与清理
+
+`MirvPovBuyMenu.cpp::UpdatePreview`新增一个detour **`0xE68560`**：完整调用原生更新，再仅对当前模拟菜单的预览人物应用被观察玩家的手套。它可在BuyMenu的 `g_Depth`作用域以外被原生延后调用，因此用实时菜单weak handle及menu+520指针确认所有权，不扩大全局local-player替换范围。另在 `MirvPovBuyMenu_Update`的非tickChanged路径同步，覆盖暂停帧、同item ID但revision变化和预览实体晚到的情况。
+
+`SyncPreviewGloves`重新解析源pawn完整handle，检查preview record、生成状态、目标handle序列号、`csgo_previewplayer`类名及source!=target。只读录像pawn，将完整手套物品通过上述原生赋值helper写入专用preview pawn，标记原生reapply；不改录像pawn、controller库存、武器或购买状态。原生比较helper用于稳定帧去重，revision或源/预览实体变化强制更新；原生preview更新返回后重新复制可避免观看者装备覆盖。源无效/默认手套时清除预览中的自定义手套，防止继承观看者皮肤。仅保存handle、revision和布尔状态，不缓存跨帧item或entity指针。
+
+上述赋值/比较/清空/手套分类helpers均**未hook，仅调用**；只有单人物更新新增detour。既有完整client hash门控保持；三个新增schema字段必须同时与当前原生布局吻合才安装该detour，缺失或不符只禁用手套效果，不关闭现有购买菜单。未修改Panorama ABI门控。
+
+新增普通Release共享控制 **`mirv_pov_debug_feature buymenu_gloves 0|1`**，默认1，需主POV、`buymenu`模块、用户级 `mirv_pov_buymenu 1`和demo。0同步执行原生预览装备更新以恢复原生饰品；1在预览实体就绪时执行原生更新并应用录像手套，暂停时同样生效；生成尚未完成则随原生回调/后续Update生效，不承诺命令返回即完成材质渲染。`all`包含相同重应用。偏好在主POV启停间保留，promo、layout、input与武器等效果不随之关闭。
+
+原生close之前，`RestorePreviewGloves`按记录的preview handle调用原生更新恢复其原生装备状态；随后清空缓存。Reset、目标切换、seek、demo/level teardown、关闭菜单模拟及主POV均沿现有close/reset路径恢复；若布局已销毁则不解引用旧panel。`mirv_pov_buymenu_status`新增supported/enabled、copy/clear累计数及当前源definition/initialized/revision，用于区分“未命中预览”和“录像没有有效物品”。
+
+### 验证与边界
+
+`verify.py/static-audit.json`的22项检查通过，直接对当前hash PE核对上述四个原生调用、三个schema descriptor、手套/预览类、槽41、动态属性赋值和生产接入。`test.py`提取生产预览同步、所有权、原生更新包装和重应用函数，在原生边界使用mock；51项断言覆盖完整物品传递、源只读、武器字段保留、稳定帧去重、同ID revision变化、off/on/re-enable、主POV/module/demo门控、暂停路径、目标切换、默认/缺失手套、异步生成、错误类/失效handle/同一source-target拒绝及close恢复。该测试不执行真正的原生属性赋值或渲染，不能证明材质已显示。
+
+首次直接MSBuild遭遇继承环境的PATH/Path重复键；本轮build.py仅为子进程合并环境键，普通 `AFX_MIRV_POV_DIAGNOSTICS=OFF` Release x64构建通过。实际回放、手套皮肤/磨损、暂停显示、切人/seek与完整开关矩阵仍待实机验证。录像若没有记录有效的手套属性，无法从默认物品推导原皮肤；此时按设计保留探员默认手套。未启动、关闭或重启CS2/HLAE，未提交或推送。
+
+部署：2026-10-16 22:11:56（Asia/Shanghai）重新确认CS2未运行、已开的HLAE启动器未加载目标DLL且目标可独占打开，复核安装client完整hash后，备份并原子替换 `D:\Edu\Python\CS_AutoHighlight\tools\hlae\x64\AfxHookSource2.dll`。备份 `AfxHookSource2.dll.backup-20261016-221156-buymenu-gloves` 的SHA-256与旧版一致为 `E91C8D0840D100288B9E24310370597A2BB9903842A923DC403272341A21A638`；新构建/安装SHA-256一致为 `E409364686DDBBF6DD4C824AAE5010C5D71E7C97654ED193C364A2AD44A5CC08`，见本轮 `installation.json`。仅验证磁盘部署；未控制CS2/HLAE生命周期，未验证实际加载或手套渲染。独立只读源码复核未发现明显问题，不替代上述实机验证。
+
+2026-10-17提交整理：补充 `OwnsGlovePreview(nullptr)` 的拒绝条件，避免菜单已存在而preview尚未创建时切换开关读取空地址。新增空preview拒绝和此时切换开关不调用原生更新的两项断言，上述测试现为51项；Release x64、22项PE静态核验和diff检查通过。13:39:55（Asia/Shanghai）确认CS2未运行、HLAE未加载目标后备份并原子替换；新构建/安装SHA-256一致为 `CE85598B2B5810F234EEDC541C807CEE8ED7F48952DEDB3CA61F5E69640E9170`，旧E409版备份为 `AfxHookSource2.dll.backup-20261017-133955-buymenu-gloves-null-guard`，记录在 `installation-commit.json`。未控制游戏生命周期，实际回放验证边界保持。
+
+## 2026-10-23：玩家开麦语音条的地点
+
+### 当前构建和原生行为
+
+同步器重新读取安装 client.dll，SHA-256 为 `659940c1db362ed981d1df10637cec8c2a3d99409b77fc3b73e435e4649e36b0`，与 `diagnostics/ida/client/659940c1db362ed9/client.i64` 匹配并成功打开。image base `0x180000000`；以下为本 hash 的 RVA，分析 VA=base+RVA，不能沿用到其它版本。证据位于 `diagnostics/voice-location-20261023/`。
+
+原生语音条 updater **`0xED63F0` / VA `0x180ED63F0`** 根据 VoiceStatus 活动列表维护最多三条可见语音行。缓存从 HUD 对象 `+160` 开始、stride24；每行 `+0` 为零基 player slot，`+12` 为存活状态、`+16` 为队伍、`+20` 为 speaker state。原生只在 slot、存活、队伍或 speaker state 变化时重新格式化名字；地点变化本身没有参与这个比较。它在 **`0xED6B1B`** 调用 formatter **`0xEB3E80` / VA `0x180EB3E80`**，传入 controller、经过原生处理的玩家名、存活标志和队伍，再把结果交给原生行面板更新器 `0xECAB00`。后者仅分析，未新增 hook 或主动调用。
+
+formatter 首先通过仅分析的 local-pawn helper `0xC7C160` 读取真正本地 pawn 的队伍；要求发言者队伍与它一致、传入存活标志为真、发言者 pawn 有效且 `m_szLastPlaceName` 非空，才添加绿色 `@ 地点`。该版本 pawn 地点偏移 `0x15BC`，本地化为 localize virtual slot17 / +136，绿色 `#40ff40`。其余姓名颜色及竞技颜色圆点仍由同一个 formatter 生成。发言者 pawn helper **`0x9420C0` / VA `0x1809420C0`** 通过 controller `+0x6BC` handle 做序列号校验；存活 helper `0x89C910` 读取 controller `+0x934`。这些 helpers 未 hook。Demo 中真正本地 pawn 的旁观者队伍可能阻止该条件成立；这是静态确认的条件缺口，未声称实机复现了所有缺失场景。
+
+### POV 实现、开关和清理
+
+`MirvPovVoice.cpp::New_MirvPov_FormatSpeaker` 新增上述 formatter detour：仅在主 POV、玩家语音和 `voice_location` 均启用且有效 POV 为 T/CT 时，使用 POV controller 的队伍判断同队，保留原生传入的存活标志，并调用原生 serial-checked pawn helper 读取地点。地点使用 schema 字段和18-byte边界检查，通过现有本地化服务获取地图地点。空地点、缺失实体/schema/本地化时只显示名字；敌方或死亡发言者不添加地点，即使语音模式为 all/enemy。名字加上与原生相同的绿色后缀后，调用原 formatter，并只将该次 formatter 的 alive 参数设 false，以抑制真正旁观者上下文产生第二个地点；原始 row 存活字段和 skull 状态不改。原 formatter 仍负责姓名颜色/圆点及输出边界。
+
+`New_MirvPov_UpdateSpeakers` 新增 updater detour：比较三条可见行的 slot、POV handle/队伍、speaker/pawn handles 和地点 token；变化或控制状态切换时仅把缓存 speaker state `+20` 设为原生状态范围外的 `-2`，由原 updater 重新生成并发布该行。稳定帧不强制重绘；不改 active-speaker 列表、语音包、音频或实体数据。只保存 handles 和 token，不缓存跨帧实体或面板指针。主 POV/语音/地点关闭或 POV 无效后的下一次原生 updater 强制刷新一次并恢复原 formatter；随后完全透传。seek/退出仍沿现有语音清理路径移除语音行，不另外保留地点面板。
+
+普通 Release 共享 registry 新增 **`mirv_pov_debug_feature voice_location 0|1`**，默认1、immediate；配置立即生效，画面在下一次原生语音 HUD 更新可见，暂停时是否有该原生回调尚待实机确认。0只恢复原生地点格式化，不关闭语音声音、语音条、路由或无线电；1恢复 POV 地点，`all`包含此控制。偏好保留至主 POV 重新启用。中英文 README 同步记录。
+
+兼容检查独立于旧语音 hooks：formatter 与 updater 必须在 executable section 唯一命中。formatter 签名 `48 89 6C 24 ?? 48 89 74 24 ?? 48 89 7C 24 ?? 41 54 41 56 41 57 48 81 EC ?? ?? ?? ?? 49 8B F1`；updater 签名 `4C 8B DC 55 53 56 57 41 55 41 56 41 57 49 8D AB 68 F9 FF FF 48 81 EC 60 07 00 00`。安装前验证 updater `+0x5D6` 的 cache+160/stride24/三行指令、`+0x6CD` 的缓存 speaker-state 比较、`+0x72B` E8 必须到 formatter，并从 formatter `+0x60` E8 取得 text 内的 pawn helper。两个 detour 同事务安装；失败只禁用地点接管并在普通 Release 输出警告，已有语音功能继续工作。
+
+### 验证边界
+
+当前 PE 唯一签名、cache layout、call targets 检查通过。`verify.py` 提取上述生产 formatter、地点读取和 updater 包装函数，以模拟原生 HUD 编译运行，**42 项断言通过**，覆盖存活同队/敌方/死亡、缺失或超长地点、缺失实体/schema/本地化、地点移动、稳定帧去重、POV 队伍切换、地点 off/on/re-enable、主 POV/voice 开关和缓存清理。普通 Release x64 构建通过；测试不执行真正 Panorama 面板/游戏音频，实际语音条视觉、本地化语言、暂停刷新和 demo 回放开关矩阵仍待实机确认。未启动、关闭、重启或控制游戏，未提交或推送。
+
+独立只读源码复核未发现明确 ABI、缓存偏移或生命周期错误；实际 native 回调线程及 playerSlot+1 映射仍须运行确认。`git diff --check` 通过。2026-10-23 00:11:33（Asia/Shanghai）确认 CS2 未运行、HLAE 启动器未加载目标且目标可独占打开，再次核对安装 client 完整 hash 后，备份并原子替换 `D:\Edu\Python\CS_AutoHighlight\tools\hlae\x64\AfxHookSource2.dll`。新构建与安装 SHA-256 均为 `0540BC1B43F3A2C024FF6233558CE7C0CA9B8D2616931BAC30E2CF1825167CE2`；旧版备份 `AfxHookSource2.dll.backup-20261023-001133-voice-location` 的 SHA-256 为 `90DFC0CB4F075BFD8349CD2B0FF206DB160F7D01C64C1B343C153AF2B7788A77`，记录见本轮 `installation.json`。这是磁盘部署验证，未验证实际加载及语音条画面。
+
+## 2026-10-31: physical buy-zone requirement for POV shopping cart
+
+Installation/runtime follow-up: installed Release SHA-256
+A3153FD7C2FBDB6BF6BA1854882DC8360A5068DE35373D1CF1D4E193FCA20568 matches build;
+prior DLL backed up as AfxHookSource2.dll.backup-20261031-buyzone in installed
+HLAE x64 directory. CS2 stopped before replacement and restarted through HLAE.
+Loaded hook reports 518c4c2e-dirty, built 2026-10-31T03:40:23Z.
+6.dem KKv120 first-person screenshots confirm green cart at tick 30804
+(firstperson.png), no cart outside at tick 32000 after feature/main off/on
+(outside.png), and restored cart after backward seek to 30800 and feature
+off/on (return.png). Files under diagnostics/demo-reward-20261030.
+Individual intermediate off-state visuals were not captured. The session is
+left paused at 30800, buyzone and POV enabled. These are bounded visual checks,
+not exhaustive game-mode coverage. Test runner command PASS alone was not
+used as visual proof; initial free-camera screenshots were rejected as proof.
+
+Live playback verification: installed hook reports Git 7da89cd3-dirty, built
+2026-10-29T07:29:52Z. Correctly quoted playdemo followed by demo_gototick 32000
+and pause reached tick 32273. Console queries returned mp_buy_anywhere=1 and
+mp_buytime=600, despite the recorded tick-5956 changes to 0 and 20. Existing
+buyzone feature is active. Evidence: buyzone-live2.log, lines 168-169 and 212,
+under diagnostics/demo-reward-20261030. This confirms playback cvar state
+differs from recorded match state after this seek; it does not establish which
+engine restoration stage loses the updates. The added physical-zone gate
+addresses the unwanted buy-anywhere result without globally overriding cvars.
+First attempt failed to load due to unquoted Windows path; its runner PASS
+labels are not evidence of demo playback. The second scenario rejects those
+failure strings. No DLL was replaced; new gate visual behavior remains pending.
+
+Direct 6.dem parsing subsequently established: server_cvar initially records
+mp_buy_anywhere=1 and mp_buytime=600 at tick -1, then changes them to 0 and 20
+at tick 5956. Thus buy-anywhere is NOT enabled in the recorded sixth round.
+KKv120's CCSPlayerPawn.m_bInBuyZone is true at round-six start tick 30316,
+changes to false at tick 31409 and stays false through the round (before
+39375). Evidence: diagnostics/demo-reward-20261030/buyzone-evidence.json.
+This validates recorded zone data availability but does not explain why the
+running HUD stays visible. Playback cvar restoration and native HUD cache/hook
+execution remain unverified; do not equate recorded cvars with live values.
+
+Source-level correction, without new disassembly or module-address validation.
+The existing native inBuyZone helper includes buy-anywhere semantics, whereas
+the requested icon represents physical zone membership. ShouldShowBuyZoneIcon
+now additionally requires the current POV pawn's schema-backed m_bInBuyZone.
+Missing schema data hides the icon. Native buy-state, elapsed-time and zone
+predicates remain required. The existing MoneyUpdate hook still applies both
+the money__in-buy-zone class and cache; no new hook is added. Existing
+mirv_pov_debug_feature buyzone 0|1 and main POV cleanup remain unchanged.
+The exact cause of the reported 5E demo state is not runtime-confirmed.
+Release x64 build is checked; actual zone transitions, buy-anywhere, seeks,
+POV switching and off/on interaction still require playback verification.
+
+# 2026-10-30: platform-prefixed weapon reward names
+
+Final implementation retains the event-driven weapon reward table and native
+TextMsg priority; the interim counter-delta implementation was withdrawn.
+Weapon matching now uses substring checks, including knife/bayonet (1500),
+AWP/CZ75 (100), and SMG/shotgun entries. Existing reward cvar factor applies.
+
+Demo evidence: D:/Downloads/6.dem, KKv120, round 6 (start tick 30316),
+knife kill tick 36186: weapon=5e_2026pass1_knife_butterfly. The prior prefix-only
+knife check failed and selected default 300. Other recorded names include
+5e_2026pass1_ak47 and 5e_2026pass1_ak47_ace. Evidence saved in
+ diagnostics/demo-reward-20261030/round6.json. No module disassembly or new
+address verification was performed. Existing addresses are not revalidated.
+
+This changes the existing killreward effect, using its existing feature control.
+Custom server weapon awards may still differ from table fallback amounts.
+Release x64 build and diff checks are performed for this revision; in-game
+playback and switch/toggle behavior require runtime verification.
+
+## 2026-11-11 installed-build static compatibility audit
+
+Installed client SHA-256: `9279421852772522121be2f13409dd37436e8c809ff48898c8c3d41b09e77844`, preferred image base `0x180000000`; previous saved baseline `d618bbf8e6afb36baa09b3a282035996a88300458c55d2aa5cb81f0495c0ec54`. Versioned DLL/manifest prepared under `diagnostics/ida/client/9279421852772522`; no IDB finalized.
+
+Evidence: `diagnostics/pov-update-20261111/audit.json` and `README.md`. Scanned 137 literals in 13 modules (88 POV literals), compared 55 schema names: no extracted schema-offset differences. Two active unmatched signatures: `AfxHookSource2/MirvPovMvpMusic.cpp:64,67`, listener/playback call contexts. Former containing function RVA `0xCECAB0` has heuristic candidate `0xCECC30` (VA `0x180CECC30`), with changed size/code; candidate is not a verified hook or helper address. Five other unmatched literals are commented-out code. Nonunique signatures still need scoped call-chain checks.
+
+Native behavior: no new native conditions, thresholds, event order, state layout, vtable slots or MVP semantics established in this file-only pass. POV implementation: buy-menu adapter explicitly accepts client hash `08a741030c1e569d8b854c5886a87fcafc21d0d0e2f05dfd380e8a351171501d`, so installed build fails initialization gate at `MirvPovBuyMenu.cpp:764-769`. A full port must distinguish hooked entries from unhooked playback/UI helpers and verify globals, interior call sites, signatures/ABI and panorama slots; changing hash alone is invalid. The report's numeric buy-menu mappings use the latest saved baseline rather than the adapter's older hash, so are hints only. Production offsets/signatures unchanged; no Release build, runtime or demo validation performed. Static scan is not proof of overall compatibility.
+
+
+## 2026-11-11 adaptation implementation
+
+Target client SHA-256 9279421852772522121be2f13409dd37436e8c809ff48898c8c3d41b09e77844, image base 0x180000000. IDA baseline saved/finalized at diagnostics/ida/client/9279421852772522/client.i64. Adapter mappings below use its actual whitelist baseline 08a741030c1e569d8b854c5886a87fcafc21d0d0e2f05dfd380e8a351171501d.
+
+Native versus POV: MVP round listener changes saved return-value register (48 8B F0 -> 4C 8B F0); eligibility branch distance changes 74 22 -> 74 23. New listener call context RVA 0xCECCC1, playback context 0xCED42B. Getter and eligibility/music/demo/submission call relationships verified. Two POV signatures updated; existing caller-return guards retained. The encompassing function RVA 0xCECC30 is not hooked. No new event-order, predicate or threshold change is asserted.
+
+Buy-menu hooked entries and unhooked inventory/model/item/event helpers migrated in AfxHookSource2/MirvPovBuyMenu.cpp. Verified RVA mappings (analysis VA = image base + RVA):
+
+- 0x21c9c0 -> 0x21ca00
+- 0x83d9c0 -> 0x83db40
+- 0x900800 -> 0x900980
+- 0x9057d0 -> 0x905950
+- 0x905870 -> 0x9059f0
+- 0x96c040 -> 0x96c1c0
+- 0xc96a00 -> 0xc96b80
+- 0xda35c0 -> 0xda3790
+- 0xdab910 -> 0xdabae0
+- 0xdac820 -> 0xdac9f0
+- 0xdacb60 -> 0xdacd30
+- 0xdaff90 -> 0xdb0160
+- 0xdb9cc0 -> 0xdb9e90
+- 0xdba420 -> 0xdba5f0
+- 0xdbd770 -> 0xdbd940
+- 0xdbd810 -> 0xdbd9e0
+- 0xdc32d0 -> 0xdc34a0
+- 0xdc4ac0 -> 0xdc4c90
+- 0xe61320 -> 0xe61a60
+- 0xe6aa90 -> 0xe6b1d0
+- 0x113a070 -> 0x113a9c0
+- 0x1188a90 -> 0x11893e0
+- 0x11895e0 -> 0x1189f30
+- 0x119f070 -> 0x119fa80
+- 0x119f110 -> 0x119fb20
+- 0x17898b0 -> 0x178a2c0
+- 0xdb0440 -> 0xdb0610
+- 0x83ae10 -> 0x83af90
+- 0x2738140 -> 0x27391e0
+- 0x96c000 -> 0x96c180
+- 0x8c2400 -> 0x8c2580
+- 0x2532040 -> 0x2533060
+- 0x25cca04 -> 0x25cda84
+- 0x25cca08 -> 0x25cda88
+- 0xdb5050 -> 0xdb5220
+
+Four globals verified via corresponding RIP-relative references in equivalent callers (port.json). Item-system getter (8 bytes), controller getter (0x33 bytes) and EventOpenBuyMenu creator (199 bytes) compare normalized-equivalent. Ownership helper differs only in jump-table relocation 0x8C34C0 -> 0x8C3640 through the last return. Panorama hash c9d86e0e59ec0c0976306e3eea9ea9f9a9c89130475e1acc771cd96a206fb2f7 whitelisted after 16 RTTI-resolved slot functions compare equivalent with archived Panorama and match production slot guards. Slot numbers unchanged. Client image extent 0x29A3000. Four buy-menu/glove schema expectations verified.
+
+Validation: Release x64 build passed; 27 static assertions passed (verification.json). Updated scan: all 88 POV signature literals have matches, 55 schema offset sets unchanged. Nonunique signatures retain scoped runtime checks. Existing mvp_music, buymenu and buymenu_gloves feature controls retained; no new effects. Runtime result recorded after regression. This static verification does not prove native playback or visual correctness.
+
+
+Runtime boundary: user requested no game testing; all further game testing stopped and the test-created CS2 process was terminated. Early initialization logs showed MVP ready=1/playback_observers=1 and buy-menu hooks=1/gloves_supported=1/input_supported=1, but demo attempts did not establish successful playback (first runner summary was insufficient; later attempt detected Error loading). No actual MVP audio or buy-menu visual regression acceptance. Release DLL staged in build/staging-release/x64; installed application DLL not replaced.
+
+## 2026-11-12 installed build 26598758 static compatibility audit
+
+The installed Steam manifest now reports build `26598758` and completed state (`StateFlags=4`). `client.dll` SHA-256 is `99a6720b29d8b477d55f0a2d7fd4333b5df13f354ba723804e996bead1231aa8`, preferred image base `0x180000000`, image extent `0x298A000`; `panorama.dll` SHA-256 is `8b10f2b1f9150ecfaf9ffa21c07cc01abaef23ea89cb74de627e87da7d75693c`. The prior build's hashes were `9279421852772522121be2f13409dd37436e8c809ff48898c8c3d41b09e77844` and `c9d86e0e59ec0c0976306e3eea9ea9f9a9c89130475e1acc771cd96a206fb2f7`, respectively. Versioned client DLL, manifest, and analyzed IDB are saved under `diagnostics/ida/client/99a6720b29d8b477/`. Previous build records are retained.
+
+Evidence: `diagnostics/pov-update-20261112/audit.py`, `audit.json`, and `verify_mvp.py`; current source at `AfxHookSource2/MirvPovBuyMenu.cpp:21-24,275-287,764-805`, `MirvPovScoreboard.cpp:254-273`, and `MirvPovMvpMusic.cpp:151-216`. The broad literal scan found 139 patterns (88 POV) across 13 modules. It is an inventory, not proof that every hook and helper is compatible.
+
+Native behavior: IDA identifies a UserCommands/TrueView command-stream handler candidate at RVA `0xB702E0` (analysis VA `0x180B702E0`, size 1112 bytes), versus the prior signature hit at RVA `0xB7C8B0`. Its strings include UserCommands and TrueView messages. The new function's exact ABI, callers, and event order remain unverified, so this is a semantic lead rather than an approved hook target. The old entry signature at `MirvPovScoreboard.cpp:257` has no match in the new client. No new native thresholds, vtable slots, or visual behavior are established by this pass.
+
+POV implementation: `MirvPovBuyMenu_Initialize` compares the client against the prior SHA-256 and returns before installing hooks on the new DLL. Its fixed client RVAs and hooked versus unhooked helper roles require build-specific verification before any hash change. The Panorama input gate also compares the prior Panorama hash, so input is unsupported by that gate. The schema scan found `m_EconGloves` `0x1770 -> 0x17A0`, `m_bNeedToReApplyGloves` `0x176D -> 0x179D`, and `m_nEconGlovesChanged` `0x1D20 -> 0x1D50`; all three fail the current glove checks at lines 792-794. It also found `m_ArmorValue` `0x1ED0 -> 0x1F00` and `m_bKilledByHeadshot` `0x1ECD -> 0x1EFD`, both read through schema-based offsets in the current code. `m_bIsBuyMenuOpen` was not among the changed schema sets, but that does not validate the other fixed RVAs or ABI.
+
+The scoreboard UserCommands hook returns without detouring when its signature is absent; the HLTV parser path was not established as broken. The seven MVP music signatures have unique hits, and six existing listener, getter, mute, playback, demo-gate, and submit call-relation checks pass on the new client. The two enclosing call contexts have changed bodies, so the result supports continued static plausibility only; it does not establish successful hooks, native audio playback, or game visuals. No new POV effect or control was added. No production code, DLL install, CS2/HLAE launch, Release build, or demo playback was performed for this audit.
+
+## 2026-11-12 build 26598758 POV adaptation
+
+Target identity remains client SHA-256 `99a6720b29d8b477d55f0a2d7fd4333b5df13f354ba723804e996bead1231aa8` and Panorama SHA-256 `8b10f2b1f9150ecfaf9ffa21c07cc01abaef23ea89cb74de627e87da7d75693c`. Preferred client image base is `0x180000000` and image extent is `0x298A000`. The analyzed IDB is `diagnostics/ida/client/99a6720b29d8b477/client.i64`; old IDBs and old-build records remain intact. `diagnostics/pov-update-20261112/port.json`, `verification.json`, `audit.json`, and `audit-summary.json` contain the mapping, assertions, signature inventory, and remaining scan ambiguity.
+
+Native behavior versus POV implementation: the native `EventOpenBuyMenu` registration at old RVA `0xFE6A0` / new `0xFED20` references the event name, symbol word, and creator in the same instruction sequence. Its creator moves from `0xDB5220` to `0xDAADC0` (analysis VA `0x180DAADC0`); 199 normalized bytes match. This is an unhooked helper called by POV to dispatch the native event, not the hooked Open handler. The native Open handler itself moves `0xDBA5F0 -> 0xDB0190`; Close `0xDA3790 -> 0xD99330`; Hover `0xDC4C90 -> 0xDBA830`. Each has the same instruction count and semantic instruction sequence after relocating relative targets. Native purchase/refresh/event order and thresholds were not observed to change in these functions. The POV adapter changes its build gate, event dispatch target, hooked function addresses, unhooked helpers, and guarded globals, retaining its prior state cleanup and independent `buymenu`, `buymenu_gloves`, `buymenu_input_passthrough`, `buymenu_promo_hide`, and `buymenu_layout` controls.
+
+Client hooked entry mappings (old RVA -> new RVA; analysis VA = `0x180000000 + RVA`): Open `0xDBA5F0 -> 0xDB0190`, Close `0xDA3790 -> 0xD99330`, Refresh `0xDBD940 -> 0xDB34E0`, FullRefresh `0xDBD9E0 -> 0xDB3580`, Hover `0xDC4C90 -> 0xDBA830`, Think `0xDABAE0 -> 0xDA1680`, GetPawn `0x96C1C0 -> 0x965D20`, GetController `0x96C180 -> 0x965CE0`, Loadout `0x9059F0 -> 0x8FF9D0`, LoadoutHover `0x905950 -> 0x8FF930`, Write `0xC96B80 -> 0xC8B090`, Purchase `0xDAC9F0 -> 0xDA2590`, Sell `0xDACD30 -> 0xDA28D0`, Model `0xDC34A0 -> 0xDB9040`, Select `0xDB9E90 -> 0xDAFA30`, SetModel `0xE61A60 -> 0xE57DC0`, optional UpdatePreview `0xE6B1D0 -> 0xE61530`, and KeyInput `0xDB0160 -> 0xDA5D00`. The Panorama InputFocus hook remains at Panorama RVA `0x13A4B0` after current-build RTTI/vtable verification.
+
+Unhooked client helper mappings: agent/model getter `0x21CA00 -> 0x21C7E0`, inventory manager getter `0x83AF90 -> 0x834F70`, default loadout `0x83DB40 -> 0x837B20`, item acquire `0x8C2580 -> 0x8BC560`, owned item `0x900980 -> 0x8FA960`, item system lookup `0x113A9C0 -> 0x11314E0`, copy/equal/clear/is-gloves `0x11893E0/0x1189F30/0x119FA80/0x119FB20 -> 0x117FF00/0x1180A50/0x11965A0/0x1196640`, HUD symbol interner `0x178A2C0 -> 0x177E770`, and event creator as above. The four direct globals map via paired RIP-relative native references: UI engine `0x27391E0 -> 0x27226C0`, promoted state `0x2533060 -> 0x251C2D0`, and two HUD class symbols `0x25CDA84/0x25CDA88 -> 0x25B6EAC/0x25B6EB0`. The inventory manager getter, controller getter, and event creator compare normalized-equivalent. The item acquire helper's native comparison changed armor offset `0x1ED0 -> 0x1F00` and its jump table moved; the POV diagnostic only calls that helper and does not copy these offsets. UpdatePreview's changed pawn offsets match the new schema rather than an unrelated control-flow change.
+
+The client schema expects `m_bIsBuyMenuOpen=0x15EA`, `m_EconGloves=0x17A0`, `m_bNeedToReApplyGloves=0x179D`, `m_nEconGlovesChanged=0x1D50`. Glove-copy behavior continues to use the runtime schema fields; the explicit compatibility check now accepts only these new values. Current Panorama RTTI resolves a unique `CUIPanel` and `CUIWindowInput` vtable. All 14 panel slots and two input slots used by the adapter retain their prior RVAs; their normalized function bodies match the archived baseline `diagnostics/pov-update-20261015/modules/panorama.dll`, and the prior 2026-11-11 record already established that baseline matched the immediately preceding Panorama build. The Panorama SHA gate now accepts only the installed build. Panel/input private field offsets and state restoration remain as in the previously tested adapter, with current-build runtime confirmation still pending.
+
+Native UserCommands outer handler moves `0xB7C8B0 -> 0xB702E0` (analysis VA `0x180B702E0`), while its inner unhooked parse helper is at new RVA `0xB567C0`. The new unique outer-entry signature at `MirvPovScoreboard.cpp:258` matches only `0xB702E0`; the old stack-frame size `0x80` became `0xA0`. The outer handler still reads message count at `msg+0x48` and vector at `msg+0x50`, and the inner helper reads entry fields including `+0x18/+0x28/+0x38`. IDA infers two pointer arguments and a 64-bit return. The POV hook now preserves and returns that native result after parsing the message; it does not hook the inner helper. The separate HLTV parser signature still uniquely resolves RVA `0x62FBA0`, with its three-argument ABI intact. Exact caller-side consumption of the UserCommands result and live scoreboard state remain unverified.
+
+Validation: 60 static assertions passed in `verification.json`; all 88 POV literal signatures have a current-module match after the patch, with nonunique patterns still guarded by their scoped runtime checks. MVP music's seven signatures and six call relationships pass without code changes. Release x64 `AfxHookSource2BuildInfo` and `AfxHookSource2` builds passed (`diagnostics/pov-update-20261112/build.log`), and `git diff --check` passed before commit. No CS2/HLAE launch, demo playback, audio/visual acceptance, or installation was performed; actual runtime behavior remains to be checked by the user as previously requested.
+
+## 2026-11-18 build 26738309 client compatibility adaptation
+
+The installed Steam manifest is complete (`StateFlags=4`, `TargetBuildID=26738309`). The analyzed client is SHA-256 `3074f335c1da390bcc3445f87597b8757016aa3c724852a6afa0393df00050c6`, preferred image base `0x180000000`, image extent `0x298D000`; the previous analyzed client remains `99a6720b29d8b477d55f0a2d7fd4333b5df13f354ba723804e996bead1231aa8`. Panorama is unchanged at SHA-256 `8b10f2b1f9150ecfaf9ffa21c07cc01abaef23ea89cb74de627e87da7d75693c`. The previous build's record above and its IDB remain separate. This build was examined with PE section/unwind parsing and Capstone disassembly; no new IDB or live-process analysis is claimed. Analysis VA below is `0x180000000 + RVA`.
+
+Native behavior and POV implementation are separate. The native flash compact-view call at RVA `0x11C804B` and per-view call at `0x11DE112` still both reach the unhooked flash-view predicate RVA `0xCD9EA0` (VA `0x180CD9EA0`). The per-view caller now loads stack fields at `+0x248/+0x230`, rather than `+0x238/+0x220`; its old byte signature therefore failed. `MirvPovHud_ResolveFlashContexts` now identifies the new per-view call sequence while retaining the shared-target validation and POV-only return-address handling (`AfxHookSource2/MirvPovHud.cpp:1291-1315`). Neither the predicate's thresholds nor a change in flash effect order was established by this call-site comparison.
+
+The native buy-menu Open/Close/Refresh/FullRefresh/Hover/Think handlers move `0xDB0190/0xD99330/0xDB34E0/0xDB3580/0xDBA830/0xDA1680 -> 0xDB1790/0xD9A920/0xDB4AE0/0xDB4B80/0xDBBE30/0xDA2C70`. The input handler moves `0xDA5D00 -> 0xDA72F0`. Other hooked entries move GetPawn `0x965D20 -> 0x9667B0`, GetController `0x965CE0 -> 0x966770`, Loadout/LoadoutHover `0x8FF9D0/0x8FF930 -> 0x900460/0x9003C0`, Write `0xC8B090 -> 0xC8BBA0`, Purchase/Sell `0xDA2590/0xDA28D0 -> 0xDA3B80/0xDA3EC0`, Model/Select/SetModel `0xDB9040/0xDAFA30/0xE57DC0 -> 0xDBA640/0xDB1030/0xE59380`, and optional glove UpdatePreview `0xE61530 -> 0xE62AF0`. Mapped bodies are normalized-equivalent; the controller getter also has the same decoded instruction sequence. The hook installation and independent feature switches remain at `MirvPovBuyMenu.cpp:764-833`.
+
+The unhooked native helpers used by POV move as follows: agent/model getter `0x21C7E0 -> 0x21BE90`; inventory manager `0x834F70 -> 0x835A00`; default loadout `0x837B20 -> 0x8385B0`; item acquire `0x8BC560 -> 0x8BCFF0`; owned item `0x8FA960 -> 0x8FB3F0`; item system `0x11314E0 -> 0x1132BF0`; glove copy/equal/clear/is-gloves `0x117FF00/0x1180A50/0x11965A0/0x1196640 -> 0x1181610/0x1182160/0x1197CB0/0x1197D50`; HUD symbol interner `0x177E770 -> 0x17814F0`. The item-acquire body retains the same callable entry and size, with a relocated jump-table operand; this helper is used only by the diagnostic query. The native event creator stays at `0xDAADC0` (VA `0x180DAADC0`) with the same 199-byte normalized body. Its registration link moves `0xFED54 -> 0xFD184` and still stores that creator pointer. POV dispatches this unhooked creator at `MirvPovBuyMenu.cpp:929`; it does not detour it.
+
+Paired native RIP references map the UI engine global `0x27226C0 -> 0x2725D40`, promoted state `0x251C2D0 -> 0x251F9C0`, and buy-menu HUD class symbols `0x25B6EAC/0x25B6EB0 -> 0x25BA44C/0x25BA450`. The last three are confirmed by the normalized-identical native function `0xDA61B0 -> 0xDA77A0` at instruction sites `0xDA6261/0xDA6505/0xDA6922 -> 0xDA7851/0xDA7AF5/0xDA7F12`. These globals, the client SHA gate, and the image extent were updated in `MirvPovBuyMenu.cpp:21-24,116,173-174,224,424,471,771-805`. Schema offsets are unchanged, including `m_bIsBuyMenuOpen=0x15EA`, `m_EconGloves=0x17A0`, `m_bNeedToReApplyGloves=0x179D`, and `m_nEconGlovesChanged=0x1D50`; the explicit glove gates stay in force.
+
+Static evidence: `diagnostics/pov-update-20261118/audit.py`, `audit.json`, `port.json`, and `verify_mvp.py` in the isolated analysis checkout. All 33 previous `g_Base + RVA` references map one-to-one to the 33 current references. The broad inventory found 139 literal signatures, 88 in POV sources; after the flash correction all 88 have a current-module match, with four pre-existing nonunique scoped patterns. The seven MVP signatures and six call-chain checks pass. Radar's package carrier and flags remain `0x1760C` and `0x17606` at new native sites `0xEC2E05` and `0xEC2C7C`; its unique signatures still match. The scoreboard HLTV and UserCommands signatures match uniquely at `0x6303B0` and `0xB70D80`. The Release x64 `AfxHookSource2BuildInfo` and `AfxHookSource2` projects build successfully from this isolated checkout via direct MSBuild with their dependencies prepared. `git diff --check` passed. These results support compatibility of the checked gates, calls, and layouts; they do not prove native playback, audio, or pixels. No new user-visible effect or debug control was introduced. No CS2/HLAE launch, demo playback, or installation was performed.
+
+## 2026-11-19 build 26772654 client and Panorama compatibility adaptation
+
+The installed Steam manifest is complete (`StateFlags=4`, `TargetBuildID=26772654`). The analyzed client is SHA-256 `9e0fd6aa19a8cb491c45ae5e9ce3d13716892a42c578e0c4911cf9c3ffaa67ee`, preferred image base `0x180000000`, image extent `0x298D000`; the previous analyzed client is `3074f335c1da390bcc3445f87597b8757016aa3c724852a6afa0393df00050c6`. The installed Panorama module is SHA-256 `a5928768b681b30dfd4cb949cbbe29368846979cf08c2e44492384a3c47390e7`, replacing `8b10f2b1f9150ecfaf9ffa21c07cc01abaef23ea89cb74de627e87da7d75693c`. The new client DLL is prepared under `diagnostics/ida/client/9e0fd6aa19a8cb49/`; no IDA database was finalized, so this entry records PE/unwind and Capstone evidence only. Analysis VA is `0x180000000 + RVA`.
+
+Native behavior and POV implementation remain separate. The client-side buy-menu handlers and the unhooked event creator retain the previous verified entry points and call order for this update: Open `0xDB1790`, Close `0xD9A920`, Refresh `0xDB4AE0`, FullRefresh `0xDB4B80`, Hover `0xDBBE30`, Think `0xDA2C70`, GetPawn `0x9667B0`, GetController `0x966770`, Loadout `0x900460`, LoadoutHover `0x9003C0`, Write `0xC8BBA0`, Purchase `0xDA3B80`, Sell `0xDA3EC0`, Model `0xDBA640`, Select `0xDB1030`, SetModel `0xE59380`, UpdatePreview `0xE62AF0`, KeyInput `0xDA72F0`, and event creator `0xDAADC0`. The creator remains an unhooked helper used by POV dispatch at `MirvPovBuyMenu.cpp:929`; it is not the Open detour.
+
+The update changes these unhooked helper targets relative to the 2026-11-18 adapter: item-system lookup `0x1132BF0 -> 0x1132C40`, HUD symbol interner `0x17814F0 -> 0x1781670`, glove copy/equal/clear/is-gloves `0x1181610/0x1182160/0x1197CB0/0x1197D50 -> 0x1181660/0x11821B0/0x1197D00/0x1197DA0`. Inventory manager `0x835A00`, agent/model getter `0x21BE90`, default loadout `0x8385B0`, item acquire `0x8BCFF0`, and owned-item lookup `0x8FB3F0` remain callable at their prior verified targets. The previous UI engine global `0x2725D40`, promoted state `0x251F9C0`, and buy-menu HUD symbols `0x25BA44C/0x25BA450` remain valid by paired native references. The client hash gate, Panorama hash gate, and image extent check were updated at `MirvPovBuyMenu.cpp:21-24,224,280-287`; all fixed schema checks remain `m_bIsBuyMenuOpen=0x15EA`, `m_EconGloves=0x17A0`, `m_bNeedToReApplyGloves=0x179D`, and `m_nEconGlovesChanged=0x1D50`.
+
+Panorama native state was checked independently. RTTI resolves one `CUIPanel` table at `0x4CCFF8` and one `CUIWindowInput` table at `0x4D4ED8`; all 14 panel slots used by the adapter (`31,32,100,103,115,117,165,166,178,179,203,204,206,207`) and input slots `19,22` retain the expected RVAs, including InputFocus `0x13A4B0` and its paired input function `0x139B90`. These checks support the current Panorama gate and input ABI; no runtime focus or visual acceptance is claimed.
+
+Static evidence: `diagnostics/pov-update-20261119/audit.py`, `audit.json`, `port.json`, `verify_mvp.py`, `compare_buy.py`, and `panorama_map.py` in the isolated analysis checkout. The inventory found 139 literal signatures and 88 POV signatures; all 88 have a current module match, with four scoped nonunique patterns still protected by their existing runtime disambiguation. Schema extraction found no changes relative to the previous client. MVP music has seven unique signatures and all six existing call-chain checks pass. All 33 BuyMenu `g_Base + RVA` references map one-to-one after the helper updates. The native addresses and vtable slots were checked statically; no CS2/HLAE launch, DLL installation, demo playback, audio, or pixel validation was performed.
+
+## 2026-11-20 build 26798866 client compatibility adaptation
+
+The installed Steam manifest is complete (`StateFlags=4`, `TargetBuildID=26798866`). The analyzed client is SHA-256 `07103341bc9e0ae2c596b2929075c5094cb397d7e370ea00986c720ed72414e1`, preferred image base `0x180000000`, image extent `0x298E000`; the previous analyzed client is `9e0fd6aa19a8cb491c45ae5e9ce3d13716892a42c578e0c4911cf9c3ffaa67ee`. Panorama remains SHA-256 `a5928768b681b30dfd4cb949cbbe29368846979cf08c2e44492384a3c47390e7`. The new client DLL is staged under `diagnostics/ida/client/07103341bc9e0ae2/`; no IDA database was finalized, so this entry records PE/unwind and Capstone evidence only. Analysis VA is `0x180000000 + RVA`.
+
+Native behavior and POV implementation remain separate. The native BuyMenu handlers retain the same normalized bodies while moving as follows: Open `0xDB1790 -> 0xDB17F0`, Close `0xD9A920 -> 0xD9A9D0`, Refresh `0xDB4AE0 -> 0xDB4B40`, FullRefresh `0xDB4B80 -> 0xDB4BE0`, Hover `0xDBBE30 -> 0xDBBE90`, Think `0xDA2C70 -> 0xDA2D20`, GetPawn `0x9667B0 -> 0x9667C0`, GetController `0x966770 -> 0x966780`, Loadout `0x900460 -> 0x900470`, LoadoutHover `0x9003C0 -> 0x9003D0`, Write `0xC8BBA0 -> 0xC8BC10`, Purchase `0xDA3B80 -> 0xDA3BE0`, Sell `0xDA3EC0 -> 0xDA3F20`, Model `0xDBA640 -> 0xDBA6A0`, Select `0xDB1030 -> 0xDB1090`, SetModel `0xE59380 -> 0xE593E0`, UpdatePreview `0xE62AF0 -> 0xE62B50`, and KeyInput `0xDA72F0 -> 0xDA7350`. The inventory manager `0x835A00`, default loadout `0x8385B0`, item acquire `0x8BCFF0`, agent/model getter `0x21BE90`, and event creator `0xDAADC0` remain callable at the same RVAs. The event creator is an unhooked helper used by POV dispatch at `MirvPovBuyMenu.cpp:929`, not the Open detour.
+
+The remaining unhooked helper targets move as follows: item-system lookup `0x1132C40 -> 0x1132CA0`, owned-item lookup `0x8FB3F0 -> 0x8FB400`, glove copy/equal/clear/is-gloves `0x1181660/0x11821B0/0x1197D00/0x1197DA0 -> 0x11816C0/0x1182210/0x1197D60/0x1197E00`, and HUD symbol interner `0x1781670 -> 0x17816D0`. Paired native RIP-relative references move the UI engine global `0x2725D40 -> 0x2726C60`, promoted state `0x251F9C0 -> 0x251FF40`, and HUD class symbols `0x25BA44C/0x25BA450 -> 0x25BA9CC/0x25BA9D0`. These globals were checked in the normalized-identical native function `0xDA77A0 -> 0xDA7800`; the mapped sites resolve to the new addresses. Schema expectations remain `m_bIsBuyMenuOpen=0x15EA`, `m_EconGloves=0x17A0`, `m_bNeedToReApplyGloves=0x179D`, and `m_nEconGlovesChanged=0x1D50`.
+
+Three build-sensitive signatures were repaired in addition to the BuyMenu adapter. MVP listener discovery now matches the new listener call context at `0xCE2651` after the native stack slot changed from `0x508` to `0xD68`; the seven MVP signatures and all six existing listener/getter/mute/playback/demo-gate/submit call-chain checks pass. Voice-location updater discovery now uses the new prologue with frame `0x7F8` and stack allocation `0x8C0`. The kill-reward TextMsg handler discovery now uses the new dynamic frame (`0x17D0`, allocation `0x18D0`) while retaining the verified repeated-parameter call offsets. These are hook-entry/signature changes only; no new user-visible effect or debug control was introduced. Existing `mirv_pov_debug_feature` controls and state cleanup remain unchanged.
+
+Static evidence is in `diagnostics/pov-update-20261120/audit.py`, `audit.json`, `port.json`, and `verify_mvp.py`. The inventory found 139 literal signatures and 88 POV signatures; all 88 have a current-module match. Four scoped nonunique patterns remain protected by their existing runtime disambiguation, and schema extraction found no changes. Panorama RTTI/vtable slots and the existing Panorama hash gate remain unchanged. The upstream sync also incorporates commit `2220bdacecaec50fc7a01c971a475047ae65bee8` and its handle/viewmodel fixes, including unsigned entity-handle ABI propagation; fork-specific POV sources and hooks were preserved during the merge.
+
+Release x64 `AfxHookSource2BuildInfo` configuration and `AfxHookSource2` compilation passed in the isolated checkout (`build/x64-release-20261120`); the resulting DLL SHA-256 is `08d9db0dd6bad15d5c2e8919a83c1ad15c65a5be418d6440f2dc493913d6e0ab`. `git diff --check` passed with the repository's CRLF-aware whitespace setting. No CS2/HLAE launch, DLL installation, demo playback, audio, or pixel validation was performed; static compatibility does not prove native playback or visual correctness.

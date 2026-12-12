@@ -197,8 +197,8 @@ bool CSceneActionFilterList::ParseEx(advancedfx::ICommandArgs* args, Entry& outE
 		entry.UseHandle
 		|| entry.UseParentHandle
 		|| entry.UseRootHandle
-		|| !entry.className.empty()		
-		|| !entry.ModelName.empty()		
+		|| !entry.className.empty()
+		|| !entry.ModelName.empty()
 		|| !entry.MaterialName.empty()
 	)) {
 		advancedfx::Warning("Error: scope=pass can not be combined with handle, parentHandle, rootHandle, className, modelName or name!\n");

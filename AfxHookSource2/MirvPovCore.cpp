@@ -51,7 +51,10 @@ MirvPovDebugFeatureState g_MirvPovDebugFeatures[] = {
     {"teamid", true, true},
     {"soundcircle", true, true},
     {"hud", true, true},
+    {"buyzone", true, true, true},
+    {"round_damage", true, true, true},
     {"teamhealth", true, true},
+    {"hud_target_highlight", false, false, true},
     {"buymenu", true, true},
 	{"buymenu_promo_hide", true, true, true},
 	{"buymenu_layout", true, true, true},
@@ -59,6 +62,7 @@ MirvPovDebugFeatureState g_MirvPovDebugFeatures[] = {
 	{"buymenu_gloves", true, true, true},
     {"radar", true, true},
     {"voice", true, true},
+    {"voice_location", true, true, true},
     {"scoreboard", true, true},
     {"feedback", true, true},
     {"weather_rain", true, true, true},
@@ -175,6 +179,8 @@ bool MirvPovDebug_SetFeatureEnabled(const char * name, bool enabled)
         MirvPovFeedback_ResetDeafen();
         MirvPovFeedback_ResetDirections();
         MirvPovDeathCam_Reset();
+        MirvPovHud_ReapplyPanelState();
+        MirvPovHud_UpdateRoundDamage();
         MirvPovBuyMenu_ReapplyInput();
         MirvPovBuyMenu_ReapplyGloves();
         return true;
@@ -187,6 +193,8 @@ bool MirvPovDebug_SetFeatureEnabled(const char * name, bool enabled)
         if(0 == _stricmp(feature->name, "deafen")) MirvPovFeedback_ResetDeafen();
         if(0 == _stricmp(feature->name, "damage_direction")) MirvPovFeedback_ResetDirections();
         if(0 == _stricmp(feature->name, "death_screen")) MirvPovDeathCam_ResetPresentation();
+        if(0 == _stricmp(feature->name, "buyzone")) MirvPovHud_ReapplyPanelState();
+        if(0 == _stricmp(feature->name, "round_damage")) MirvPovHud_UpdateRoundDamage();
         if(0 == _stricmp(feature->name, "buymenu_input_passthrough")) MirvPovBuyMenu_ReapplyInput();
         if(0 == _stricmp(feature->name, "buymenu_gloves")) MirvPovBuyMenu_ReapplyGloves();
     }
@@ -211,6 +219,7 @@ void MirvPovDebug_PrintFeatureStates()
             feature.configured ? 1 : 0,
             feature.active != feature.configured ? " (pending)" : feature.immediate ? " (immediate)" : "");
     }
+    MirvPovHud_PrintRoundDamageState();
 }
 bool MirvPov_IsEnabled()
 {
@@ -377,6 +386,7 @@ void MirvPov_OnFrameStageBefore(int frameStage)
 void MirvPov_OnFrameStageAfter(int frameStage)
 {
     if(SOURCESDK::CS2::FRAME_RENDER_PASS == frameStage) {
+        MirvPovHud_UpdateRoundDamage();
         if(!MIRV_POV_FEATURE_ENABLED("framestage")) return;
         // Run after the game's native FrameStageNotify. Observer target and
         // Pawn state are committed there; sampling them before the original

@@ -1,17 +1,17 @@
-# HLAE / AdvancedFX — CS2 POV 修复版
+# HLAE / AdvancedFX — CS2 第一人称回放、击杀栏与七图雷雨
 
 [English](README.md) | 简体中文
 
-本 fork 在 HLAE 上补充 CS2 demo 的第一人称（POV）回放表现：按当前观察玩家还原 HUD、雷达、玩家语音、投掷无线电、受击/死亡反馈、拾取与击杀奖励提示，并可同步录像中的购买菜单和计分板。它不是独立游戏客户端，也不保证与实战画面完全一致；具体效果取决于 demo 数据、游戏构建和所启用的模块。
+这个 HLAE 分支面向 CS2 离线 Demo 剪辑。用 `mirv_pov` 还原玩家视角，用 `mirv_deathmsg` 筛选右上角的击杀信息，用 `mirv_weather` 控制降雨、湿地面、场景调色与雷声。三个功能可分别使用。回放效果取决于 Demo 数据和游戏版本。
 
 **仅用于离线 demo 回放和视频制作。不要通过 HLAE 加入 VAC 保护的服务器，否则有被封禁的风险。画面可能包含快速闪光，光敏感用户请谨慎使用。**
 
 ## 使用方法
 
-1. 从本 fork 的 [Releases](https://github.com/WangChuDi/advancedfx/releases) 选择需要的 prerelease，下载 **`AfxHookSource2-<12位提交哈希>-windows-x64.zip`**。`*-source.zip` 和 GitHub 自动生成的 Source code 包是源码，不是可直接安装的 DLL。
-2. 先安装完整的 [官方 HLAE](https://github.com/advancedfx/advancedfx/releases)，优先使用该 prerelease 所同步的上游版本。此 fork 的 ZIP 只提供替换 DLL 和许可证，不能代替完整 HLAE。
-3. **退出 CS2**，备份 `<HLAE>/x64/AfxHookSource2.dll`，把二进制 ZIP 解压到 **HLAE 的 `x64` 目录**并覆盖 DLL。最终路径应为 `<HLAE>/x64/AfxHookSource2.dll`，不要多套一层压缩包文件夹，也不要放进 CS2 游戏目录。保留随包许可证及 HLAE 其他文件，尤其是 `resources/AfxHookSource2/snippets/mirv_script_voice.js`。
-4. 通过 HLAE 启动 CS2，播放本地 demo，切到需要的玩家第一人称视角，在游戏控制台输入：
+1. 在[本仓库的预发布页面](https://github.com/M1styuki/advancedfx-killfeed-build/releases)下载 **`Seven-map-storm-<12位提交哈希>-test.zip`**。`*-source.zip` 和 GitHub 自动生成的 Source code 仅提供源码。
+2. 安装完整的[官方 HLAE](https://github.com/advancedfx/advancedfx/releases)。当前测试包以 HLAE 2.193.2 和 CS2 1.42.0.1 为基线。其他版本请以对应发布说明为准。
+3. **退出 CS2**，将测试包解压到 **HLAE.exe 所在目录**。合并 `x64` 和 `resources`，替换 `x64/AfxHookSource2.dll`，保留其余文件和许可证。确认 `resources/AfxHookSource2/cs2/mirv_weather/` 下有七份地图配置。不要把整个包放进 `x64` 或游戏目录。
+4. 在 `BUILD-INFO.txt` 核对提交号和 DLL 的 SHA-256。通过 HLAE 播放本地 Demo，切到目标玩家的第一人称视角，在控制台输入以下命令开启 POV。
 
 ```text
 mirv_pov 1
@@ -25,6 +25,28 @@ mirv_pov_scoreboard 1
 ```
 
 购买菜单跟随被观察玩家录像中的开菜单状态，并显示其装备配置与模型；不能替录像玩家实际购买/出售物品。计分板跟随录像中的计分板按键状态。将上述命令末尾改为 `0` 可分别关闭；它们都需要 `mirv_pov 1`。
+
+## 七图雷雨与击杀栏
+
+支持 Dust2、Mirage、Cache、Inferno、Ancient、Nuke 和 Anubis。各图的雨区和湿地面覆盖范围不同。播放 Demo 后可单独开启天气并查看状态。
+
+```text
+mirv_weather 1
+mirv_weather status
+```
+
+默认每 30 秒按 Demo 时间安排一次雷声。要让某位玩家的击杀也触发雷声，先观战该玩家，再添加一次下面的规则。`xTrace` 会在添加时绑定该玩家，切换视角后仍指向原玩家。
+
+```text
+mirv_deathmsg filter add attackerMatch=!xTrace block=1 lastRule=1
+mirv_weather lightning both
+```
+
+- 这条规则隐藏其他玩家的击杀。已有规则也会影响最终结果。只有配置了过滤规则且最终保留的有效击杀才会触发雷声。自杀和世界击杀不触发。
+- `mirv_weather lightning` 仅控制雷声调度，不生成闪电画面。可选 `demo`、`kills`、`both`（默认）或 `off`。
+- `mirv_weather 0` 关闭天气并恢复环境，击杀栏规则独立保留。`mirv_deathmsg filter clear` 会清空所有规则，包括你先前添加的规则。
+
+[七图使用说明](doc/notes/seven-map-storm-user-guide.txt)包含亮度、音量和排查方法。[天气资源](delivery/README.md)单独采用 PolyForm Noncommercial 1.0.0。测试包通过编译后发布，画面、音效、反复跳转、性能和录制仍需在游戏内验证。
 
 ## POV 功能与控制
 
@@ -52,13 +74,17 @@ mirv_pov_debug_feature deafen 0
 mirv_pov_debug_feature deafen 1
 ```
 
-下列 feature 默认均为**开启**，但仍受总开关和上层功能控制。“立即”表示配置即时应用（UI 通常下一次更新可见）；“重新开启”表示 POV 已开启时先保存配置，需执行 `mirv_pov 0`、再执行 `mirv_pov 1`。也可先配置后开启总开关。关闭致聋不会强制截断已经播放的耳鸣尾音。
+下列 feature 除 `hud_target_highlight` 默认**关闭**外，其余默认均为**开启**，但仍受总开关和上层功能控制。“立即”表示配置即时应用（UI 通常下一次更新可见）；“重新开启”表示 POV 已开启时先保存配置，需执行 `mirv_pov 0`、再执行 `mirv_pov 1`。也可先配置后开启总开关。关闭致聋不会强制截断已经播放的耳鸣尾音。
 
 | Feature | 功能 / 作用范围 | 生效时机 |
 | --- | --- | --- |
 | `hud` | 隐藏观战面板/热键提示，恢复 POV 生命/弹药、买区提示与顶部玩家名字显示/动画 | 重新开启 |
+| `buyzone` | 仅在当前 POV 玩家可购买时显示左下角购物车图标；依赖 `hud` | 立即 |
+| `round_damage` | demo 回合结束后，在顶部头像下显示造成/受到的伤害、命中数与击杀图标；依赖 `hud` | 立即 |
 | `teamid` | 按观察玩家修正队友/敌方标识，遵循 `spec_show_xray` | 重新开启 |
 | `teamhealth` | 隐藏顶部 HUD 的敌方血条，清理残留观战目标标记 | 重新开启 |
+| `hud_target_highlight` | 仅高亮顶部 HUD 中当前 POV 玩家；依赖 `teamhealth` | 下一次 HUD 刷新 |
+| `voice_location` | 玩家开麦语音条显示存活队友的本地化地图地点；依赖 POV 语音 | 下一次语音 HUD 刷新 |
 | `radar` | 队友竞技颜色、敌方红色、烟雾内队友可见性，以及 CT POV 的红色 C4 雷达表现 | 重新开启 |
 | `soundcircle` | POV 雷达声音圆圈、脚步等声音来源处理；还承接部分无线电声音路径 | 重新开启 |
 | `radio` | 队伍无线电、投掷物语音/文字，以及相关音频回退 | 重新开启 |
@@ -71,6 +97,18 @@ mirv_pov_debug_feature deafen 1
 | `killreward` | 击杀奖励 HUD 通知，优先原生消息，缺失时使用事件回退 | 重新开启 |
 | `buymenu_promo_hide` | 隐藏多出的 `PROMOTED Knife` 促销项；依赖购买菜单模拟 | 立即 |
 | `buymenu_layout` | 调整购买列与人物预览间距；依赖购买菜单模拟 | 立即 |
+| `buymenu_input_passthrough` | 保留录像购买菜单画面，将鼠标/键盘输入交给观战与 demo 控制；依赖购买菜单模拟 | 立即 |
+| `buymenu_gloves` | 购物菜单人物预览使用被观察玩家在录像中的手套；依赖购买菜单模拟 | 立即 |
+
+购买菜单输入穿透默认开启，暂停 demo 时也生效。此时不能用鼠标悬停或点击录像购买菜单；`mirv_pov_debug_feature buymenu_input_passthrough 0` 恢复菜单输入处理，`1` 重新开启穿透，配置即时应用。关闭购买菜单模拟、切人、seek、离开 demo 或关闭主 POV 时恢复菜单原先的鼠标命中与焦点标志。其他界面保留自己的焦点与输入处理。
+
+购物菜单手套默认开启。`mirv_pov_debug_feature buymenu_gloves 0` 恢复原生预览饰品，`1` 重新应用被观察玩家的完整手套物品及可用的皮肤属性；预览实体就绪后，暂停时也可切换。录像中没有有效手套数据或使用默认手套时，显示探员默认手套。关闭菜单模拟、切人、seek、离开 demo 或关闭主 POV 时恢复原生预览饰品并清理手套缓存。偏好在主 POV 启停间保留，不影响其他购买菜单效果。实际渲染仍待游戏内验证。
+
+关闭 `buyzone` 会清除购物车图标，不影响其他 HUD 效果；重新开启时按当前 POV 玩家重新计算。关闭 POV 或换图会清理其 class 与缓存，再由原生 HUD 继续更新。
+
+`hud_target_highlight` 默认关闭。`mirv_pov_debug_feature hud_target_highlight 1` 开启 POV 目标高亮，`0` 关闭；敌方血条仍保持隐藏。配置在下一次原生 HUD 刷新时应用，覆盖切人或 seek 后的缓存行；关闭主 POV 后恢复原生观战标记。配置在主 POV 启停间保留，不保存面板或实体指针。
+
+`round_damage` 优先使用游戏原生伤害记录与显示逻辑。GOTV 缺少原生记录时，在后台读取录像中的伤害/死亡事件，把恢复的数据交给同一套原生面板；该回退按伤害事件计命中数并去除致死过量伤害，特殊伤害的计数可能与 live 有差异。跳转和切换 POV 均按当前回合与播放 tick 查询。关闭后立即隐藏自有面板，不影响其他 HUD 效果；重新开启恢复当前统计。离开 demo 或换图会清理自有界面状态，并取消旧索引任务。
 
 死亡画面与面板动画属于可分别控制的子效果，并不重复替代 `mirv_pov_death_feedback` 总开关。Radio 只作为一个完整功能介绍，正常使用无需配置其内部细分路径。
 
@@ -95,7 +133,7 @@ mirv_pov_debug_feature deafen 1
 
 ## 许可证
 
-`mirv_pov` 及其集成修改为 **AGPL-3.0-only**；包含它的组合 DLL 按该许可证分发，原 AdvancedFX 和第三方独立源码保留各自许可证。完整范围见 [NOTICE.md](NOTICE.md) 与 [POV 许可证说明](AfxHookSource2/MIRV_POV_LICENSE.md)。每次发布均提供同提交的 `*-source.zip` 对应源码。
+`mirv_pov` 及其集成修改为 **AGPL-3.0-only**；包含它的组合 DLL 按该许可证分发，原 AdvancedFX 和第三方独立源码保留各自许可证。见[许可范围总览](LICENSE)、[AGPL 全文](LICENSE-AGPL-3.0.txt)、[NOTICE.md](NOTICE.md) 与 [POV 许可证说明](AfxHookSource2/MIRV_POV_LICENSE.md)。每次发布均提供同提交的 `*-source.zip` 对应源码。
 
 ## 原版 HLAE 文档
 
