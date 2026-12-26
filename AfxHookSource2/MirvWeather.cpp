@@ -63,6 +63,7 @@ std::vector<EnvironmentState> environmentStates;
 std::array<ptrdiff_t, 5> environmentOffsets {{ -1, -1, -1, -1, -1 }};
 std::array<float, 5> weatherEnvironment {{ 1, 1, 0, 1, 0 }};
 bool environmentSignatureReady = false, environmentSchemaReady = false, environmentWarning = false;
+uint32_t environmentVtableOffset = 0;
 struct MapProfile { const char * map; const char * file; size_t rainCount; size_t materialCount; };
 const MapProfile mapProfiles[] = {
     { "de_dust2", "dust2.txt", 385, 18 },
@@ -248,9 +249,10 @@ bool ReadEnvironment(CEntityInstance * entity, std::array<float, 5> & values) {
 }
 
 void PublishEnvironment(void * scene, void * world, const std::array<float, 5> & values) {
+    if(!environmentVtableOffset || (environmentVtableOffset % sizeof(void *)) != 0) return;
     // Same five-float publication used by native CMapInfo initialization.
     auto ** table = *reinterpret_cast<void ***>(scene);
-    auto setter = reinterpret_cast<RainEnvironmentFn>(table[0x1c8 / sizeof(void *)]);
+    auto setter = reinterpret_cast<RainEnvironmentFn>(table[environmentVtableOffset / sizeof(void *)]);
     setter(scene, world, values[0], values[1], values[2], values[3], values[4]);
 }
 
@@ -564,7 +566,20 @@ void MirvWeather_Initialize(HMODULE clientDll) {
     if(HMODULE resources = GetModuleHandleA("resourcesystem.dll"))
         resourcePinLayoutReady = 0 != UniqueAddress(resources, "8B 43 20 85 C0 0F 84 ?? ?? ?? ?? 48 0F BE 43 1C 48 83 C5 D0 3C FF");
     postLifetimeLayoutReady = 0 != UniqueAddress(clientDll, "48 8B 91 90 11 00 00 48 85 D2 74 ?? 48 83 3D ?? ?? ?? ?? 00 74 ?? F0 FF 4A 20");
-    environmentSignatureReady = 0 != UniqueAddress(clientDll, "F3 0F 10 B6 2C 06 00 00 F3 0F 10 BE 28 06 00 00 48 8B 08 8B 52 38 F3 44 0F 10 86 24 06 00 00 F3 44 0F 10 8E 20 06 00 00");
+    size_t envSite = UniqueAddress(clientDll,
+        "F3 0F 10 B6 2C 06 00 00 F3 0F 10 BE 28 06 00 00 48 8B 08 8B 52 38 "
+        "F3 44 0F 10 86 24 06 00 00 F3 44 0F 10 8E 20 06 00 00 "
+        "48 8B 99 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? "
+        "F3 44 0F 10 96 1C 06 00 00 E8 ?? ?? ?? ?? "
+        "48 8B 0D ?? ?? ?? ?? 41 0F 28 D9 F3 0F 11 74 24 30 "
+        "41 0F 28 D2 F3 0F 11 7C 24 28 48 8B D0 F3 44 0F 11 44 24 20 FF D3");
+    if(envSite) {
+        const uint32_t vtableOff = *reinterpret_cast<const uint32_t *>(envSite + 43);
+        if(vtableOff > 0 && vtableOff < 0x1000 && (vtableOff % sizeof(void *)) == 0) {
+            environmentVtableOffset = vtableOff;
+            environmentSignatureReady = true;
+        }
+    }
     // These non-networked map classes inherit a base network-class descriptor.
     // Match their actual dynamic type instead of GetClientClassName().
     mapInfoVtable = reinterpret_cast<void **>(Afx::BinUtils::FindClassVtable(clientDll, ".?AVCMapInfo@@", 0, 0));
