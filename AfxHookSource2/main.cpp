@@ -22,6 +22,7 @@
 #include "MirvCommands.h"
 #include "MirvColors.h"
 #include "MirvFix.h"
+#include "MirvPov.h"
 #include "MirvTime.h"
 #include "MirvPovCore.h"
 #include "MirvWeather.h"
@@ -1180,6 +1181,7 @@ int new_CCS2_Client_Connect(void* This, SOURCESDK::CreateInterfaceFn appSystemFa
 		else ErrorBox(MkErrStr(__FILE__, __LINE__));
 
 		if (g_pEngineToClient = (SOURCESDK::CS2::ISource2EngineToClient*)appSystemFactory(SOURCESDK_CS2_ENGINE_TO_CLIENT_INTERFACE_VERSION, NULL)) {
+			MirvFix_InitVoiceUi();
 		}
 		else ErrorBox(MkErrStr(__FILE__, __LINE__));
 
@@ -1490,6 +1492,7 @@ void  new_CS2_Client_FrameStageNotify(void* This, SOURCESDK::CS2::ClientFrameSta
 	}
 
 	MirvPov_OnFrameStageBefore(curStage);
+	MirvPov_OnFrameStageNotify();
 
 	AfxHookSource2Rs_Engine_OnClientFrameStageNotify(curStage, true);
 
@@ -2095,6 +2098,7 @@ void LibraryHooksW(HMODULE hModule, LPCWSTR lpLibFileName)
 
 		Addresses_InitEngine2Dll((AfxAddr)hModule);
 		MirvFix_InitEngine2();
+		MirvPov_InitEngine2();
 
 		HookEngineDll(hModule);
 
@@ -2148,6 +2152,8 @@ void LibraryHooksW(HMODULE hModule, LPCWSTR lpLibFileName)
 		HookMirvCommands(hModule);
 
 		HookViewmodel(hModule);
+
+		MirvPov_InitClient();
 
 		HookDeathMsg(hModule);
 
